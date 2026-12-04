@@ -266,6 +266,28 @@ func connectMCP(t *testing.T, bin string, env []string) *mcpSession {
 	return &mcpSession{cs: cs, stderr: stderr}
 }
 
+type bearerTransport string
+
+func (token bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+string(token))
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// connectRemote 连接服务端自带的 MCP 入口。
+func connectRemote(t *testing.T, endpoint, token string) *mcpSession {
+	t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "musicgo-e2e-client", Version: "0"}, nil)
+	cs, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{
+		Endpoint: endpoint, HTTPClient: &http.Client{Transport: bearerTransport(token)},
+	}, nil)
+	if err != nil {
+		t.Fatalf("连接 %s 失败：%v", endpoint, err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	return &mcpSession{cs: cs, stderr: &safeBuffer{}}
+}
+
 func callMCP(t *testing.T, s *mcpSession, name string, args map[string]any) (map[string]any, bool, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -425,9 +447,25 @@ func TestMCPEndToEnd(t *testing.T) {
 	wantString(t, str(r0, "room_id"), roomID, "list_rooms.room_id")
 	wantString(t, str(r0, "role"), "member", "list_rooms.role")
 
-	// ---- 缺少 room_id 且没有默认房间：应给出 list_rooms 指引 ----
-	missingRoom := mustError(t, agentSession, "get_now_playing", map[string]any{})
-	wantContain(t, missingRoom, "[invalid_request]", "list_rooms", "MUSICGO_ROOM_ID")
+	// ---- 缺少 room_id 且没有默认房间：用唯一所在的房间 ----
+	only := mustCall(t, agentSession, "get_now_playing", map[string]any{})
+	wantString(t, str(only, "room", "room_id"), roomID, "唯一房间")
+
+	// ---- 远程入口 /mcp：同一个令牌、同样的身份和权限，不需要本地程序 ----
+	remote := connectRemote(t, srv.url+"/mcp", agent.Token)
+	viaHTTP := mustCall(t, remote, "get_now_playing", map[string]any{})
+	wantString(t, str(viaHTTP, "room", "room_id"), roomID, "/mcp 房间")
+	wantString(t, str(viaHTTP, "me", "kind"), "agent", "/mcp 身份")
+	added := mustCall(t, remote, "enqueue_track", map[string]any{"url": "fake://track/remote?duration=600"})
+	if len(added) == 0 {
+		t.Fatal("/mcp 点歌没有返回内容")
+	}
+	playing := mustCall(t, remote, "get_now_playing", map[string]any{})
+	wantContain(t, mustError(t, remote, "pause_playback", map[string]any{}), "[forbidden]")
+	mustCall(t, remote, "skip_track", map[string]any{"entry_id": str(playing, "playback", "entry_id")})
+	if resp, err := apiClient().Post(srv.url+"/mcp", "application/json", strings.NewReader("{}")); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("/mcp 没有令牌应当 401：%v %v", resp, err)
+	}
 
 	// ---- 空闲房间 ----
 	now := mustCall(t, agentSession, "get_now_playing", map[string]any{"room_id": roomID})

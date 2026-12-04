@@ -38,7 +38,7 @@ func (t *toolset) listRooms(ctx context.Context, _ *mcp.CallToolRequest, _ listR
 }
 
 func (t *toolset) getNowPlaying(ctx context.Context, _ *mcp.CallToolRequest, in getNowPlayingIn) (*mcp.CallToolResult, nowPlayingOut, error) {
-	roomID, err := t.resolveRoomID(in.RoomID)
+	roomID, err := t.resolveRoomID(ctx, in.RoomID)
 	if err != nil {
 		return failed[nowPlayingOut](err.Error())
 	}
@@ -69,7 +69,7 @@ func (t *toolset) getNowPlaying(ctx context.Context, _ *mcp.CallToolRequest, in 
 }
 
 func (t *toolset) getQueue(ctx context.Context, _ *mcp.CallToolRequest, in getQueueIn) (*mcp.CallToolResult, getQueueOut, error) {
-	roomID, err := t.resolveRoomID(in.RoomID)
+	roomID, err := t.resolveRoomID(ctx, in.RoomID)
 	if err != nil {
 		return failed[getQueueOut](err.Error())
 	}
@@ -166,7 +166,7 @@ func (t *toolset) searchTracks(ctx context.Context, _ *mcp.CallToolRequest, in s
 }
 
 func (t *toolset) enqueueTrack(ctx context.Context, _ *mcp.CallToolRequest, in enqueueTrackIn) (*mcp.CallToolResult, enqueueOut, error) {
-	roomID, err := t.resolveRoomID(in.RoomID)
+	roomID, err := t.resolveRoomID(ctx, in.RoomID)
 	if err != nil {
 		return failed[enqueueOut](err.Error())
 	}
@@ -219,7 +219,7 @@ func (t *toolset) enqueueTrack(ctx context.Context, _ *mcp.CallToolRequest, in e
 }
 
 func (t *toolset) retractTrack(ctx context.Context, _ *mcp.CallToolRequest, in retractTrackIn) (*mcp.CallToolResult, retractOut, error) {
-	roomID, err := t.resolveRoomID(in.RoomID)
+	roomID, err := t.resolveRoomID(ctx, in.RoomID)
 	if err != nil {
 		return failed[retractOut](err.Error())
 	}
@@ -238,7 +238,7 @@ func (t *toolset) retractTrack(ctx context.Context, _ *mcp.CallToolRequest, in r
 }
 
 func (t *toolset) voteSkip(ctx context.Context, _ *mcp.CallToolRequest, in voteSkipIn) (*mcp.CallToolResult, voteOut, error) {
-	roomID, err := t.resolveRoomID(in.RoomID)
+	roomID, err := t.resolveRoomID(ctx, in.RoomID)
 	if err != nil {
 		return failed[voteOut](err.Error())
 	}
@@ -280,7 +280,7 @@ func (t *toolset) voteSkip(ctx context.Context, _ *mcp.CallToolRequest, in voteS
 }
 
 func (t *toolset) skipTrack(ctx context.Context, _ *mcp.CallToolRequest, in skipTrackIn) (*mcp.CallToolResult, skipOut, error) {
-	roomID, err := t.resolveRoomID(in.RoomID)
+	roomID, err := t.resolveRoomID(ctx, in.RoomID)
 	if err != nil {
 		return failed[skipOut](err.Error())
 	}
@@ -314,7 +314,7 @@ func (t *toolset) skipTrack(ctx context.Context, _ *mcp.CallToolRequest, in skip
 }
 
 func (t *toolset) pausePlayback(ctx context.Context, _ *mcp.CallToolRequest, in pausePlaybackIn) (*mcp.CallToolResult, playbackControlOut, error) {
-	roomID, err := t.resolveRoomID(in.RoomID)
+	roomID, err := t.resolveRoomID(ctx, in.RoomID)
 	if err != nil {
 		return failed[playbackControlOut](err.Error())
 	}
@@ -341,7 +341,7 @@ func (t *toolset) pausePlayback(ctx context.Context, _ *mcp.CallToolRequest, in 
 }
 
 func (t *toolset) resumePlayback(ctx context.Context, _ *mcp.CallToolRequest, in resumePlaybackIn) (*mcp.CallToolResult, playbackControlOut, error) {
-	roomID, err := t.resolveRoomID(in.RoomID)
+	roomID, err := t.resolveRoomID(ctx, in.RoomID)
 	if err != nil {
 		return failed[playbackControlOut](err.Error())
 	}
