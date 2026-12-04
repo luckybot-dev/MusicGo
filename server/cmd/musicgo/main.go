@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/luckybot-dev/MusicGo/mcp/remote"
 	"github.com/luckybot-dev/MusicGo/server/internal/api"
 	"github.com/luckybot-dev/MusicGo/server/internal/domain"
 	"github.com/luckybot-dev/MusicGo/server/internal/filter"
@@ -175,7 +176,8 @@ func cmdServe(args []string) error {
 	// 托管网页构建产物（目录不存在则跳过）
 	webDist := envOr("MUSICGO_WEB_DIST", "web/dist")
 	statics := api.NewStaticHandler(webDist, logger)
-	srv := &http.Server{Handler: api.NewRootHandler(app.Routes(), statics)}
+	routes := app.Routes()
+	srv := &http.Server{Handler: api.NewRootHandler(routes, remote.Handler(routes, logger), statics)}
 
 	// 飞书接入（凭据缺失则关闭，服务照常）
 	var runner *lark.Runner

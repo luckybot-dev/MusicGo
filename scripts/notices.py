@@ -44,6 +44,8 @@ def go_component(component: str, package: str, targets: list[str], title: str) -
         ).stdout
         for line in filter(None, listed.splitlines()):
             path, version, directory = line.split("\t")
+            if path.startswith("github.com/luckybot-dev/MusicGo/"):
+                continue  # 仓库自己的模块
             modules[path] = (version, Path(directory))
     go = subprocess.run(["go", "env", "GOROOT", "GOVERSION"], cwd=ROOT / component, check=True, capture_output=True, text=True)
     goroot, goversion = go.stdout.split()

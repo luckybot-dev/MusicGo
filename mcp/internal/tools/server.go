@@ -20,9 +20,13 @@ const Version = "0.1.0"
 // Options 配置工具集。
 type Options struct {
 	// DefaultRoomID 来自 MUSICGO_ROOM_ID；配置后需要 room_id 的工具可省略该参数。
+	// 没有配置时，只在一个房间里的用户也可以省略。
 	DefaultRoomID string
 	Logger        *slog.Logger
 }
+
+// schemaCache 让远程入口每个请求新建 server 时不必重新生成工具的参数结构。
+var schemaCache = mcp.NewSchemaCache()
 
 // toolset 持有客户端、默认房间与当前用户缓存。
 type toolset struct {
@@ -54,7 +58,8 @@ func NewServer(c *client.Client, opts Options) *mcp.Server {
 		Name:    "musicgo-mcp",
 		Version: Version,
 	}, &mcp.ServerOptions{
-		Logger: logger,
+		Logger:      logger,
+		SchemaCache: schemaCache,
 		Instructions: "MusicGo 共享点歌房间的 MCP 工具。先 list_rooms 找房间；用 get_now_playing / get_queue 拿最新 entry_id；" +
 			"点歌用 search_tracks 找曲目后 enqueue_track；撤回、投票、切歌都必须显式传 entry_id。",
 	})
@@ -134,11 +139,11 @@ func (t *toolset) register(s *mcp.Server) {
 type listRoomsIn struct{}
 
 type getNowPlayingIn struct {
-	RoomID string `json:"room_id,omitempty" jsonschema:"可选。房间 ID（r_ 开头）。省略时使用 MUSICGO_ROOM_ID；若也没有，先调用 list_rooms。"`
+	RoomID string `json:"room_id,omitempty" jsonschema:"可选。房间 ID（r_ 开头）。只在一个房间里时可以省略；在多个房间里且没有配置默认房间时必填，先调用 list_rooms。"`
 }
 
 type getQueueIn struct {
-	RoomID string `json:"room_id,omitempty" jsonschema:"可选。房间 ID（r_ 开头）。省略时使用 MUSICGO_ROOM_ID；若也没有，先调用 list_rooms。"`
+	RoomID string `json:"room_id,omitempty" jsonschema:"可选。房间 ID（r_ 开头）。只在一个房间里时可以省略；在多个房间里且没有配置默认房间时必填，先调用 list_rooms。"`
 }
 
 type searchTracksIn struct {
@@ -148,7 +153,7 @@ type searchTracksIn struct {
 }
 
 type enqueueTrackIn struct {
-	RoomID     string `json:"room_id,omitempty" jsonschema:"可选。房间 ID（r_ 开头）。省略时使用 MUSICGO_ROOM_ID。"`
+	RoomID     string `json:"room_id,omitempty" jsonschema:"可选。房间 ID（r_ 开头）。只在一个房间里时可以省略；在多个房间里且没有配置默认房间时必填，先调用 list_rooms。"`
 	URL        string `json:"url,omitempty" jsonschema:"可选（与 source+track_id 二选一）。曲目链接，例如 YouTube 链接或 fake://track/<id>。"`
 	Source     string `json:"source,omitempty" jsonschema:"可选（与 track_id 搭配使用）。音源 ID，用 search_tracks 结果里的 source。"`
 	TrackID    string `json:"track_id,omitempty" jsonschema:"可选（与 source 搭配使用）。search_tracks 返回的 source_id。"`
@@ -156,26 +161,26 @@ type enqueueTrackIn struct {
 }
 
 type retractTrackIn struct {
-	RoomID  string `json:"room_id,omitempty" jsonschema:"可选。房间 ID。省略时使用 MUSICGO_ROOM_ID。"`
+	RoomID  string `json:"room_id,omitempty" jsonschema:"可选。房间 ID（r_ 开头）。只在一个房间里时可以省略；在多个房间里且没有配置默认房间时必填，先调用 list_rooms。"`
 	EntryID string `json:"entry_id,omitempty" jsonschema:"必填。要撤回的待播条目 ID（e_ 开头）。先调用 get_queue 获取；不要撤回正在播放的条目。"`
 }
 
 type voteSkipIn struct {
-	RoomID  string `json:"room_id,omitempty" jsonschema:"可选。房间 ID。省略时使用 MUSICGO_ROOM_ID。"`
+	RoomID  string `json:"room_id,omitempty" jsonschema:"可选。房间 ID（r_ 开头）。只在一个房间里时可以省略；在多个房间里且没有配置默认房间时必填，先调用 list_rooms。"`
 	EntryID string `json:"entry_id,omitempty" jsonschema:"必填。当前正在播放条目的 ID（e_ 开头）。先调用 get_now_playing 获取 playback.entry_id。"`
 }
 
 type skipTrackIn struct {
-	RoomID  string `json:"room_id,omitempty" jsonschema:"可选。房间 ID。省略时使用 MUSICGO_ROOM_ID。"`
+	RoomID  string `json:"room_id,omitempty" jsonschema:"可选。房间 ID（r_ 开头）。只在一个房间里时可以省略；在多个房间里且没有配置默认房间时必填，先调用 list_rooms。"`
 	EntryID string `json:"entry_id,omitempty" jsonschema:"必填。当前正在播放条目的 ID（e_ 开头）。先调用 get_now_playing 获取 playback.entry_id。"`
 }
 
 type pausePlaybackIn struct {
-	RoomID string `json:"room_id,omitempty" jsonschema:"可选。房间 ID。省略时使用 MUSICGO_ROOM_ID。"`
+	RoomID string `json:"room_id,omitempty" jsonschema:"可选。房间 ID（r_ 开头）。只在一个房间里时可以省略；在多个房间里且没有配置默认房间时必填，先调用 list_rooms。"`
 }
 
 type resumePlaybackIn struct {
-	RoomID string `json:"room_id,omitempty" jsonschema:"可选。房间 ID。省略时使用 MUSICGO_ROOM_ID。"`
+	RoomID string `json:"room_id,omitempty" jsonschema:"可选。房间 ID（r_ 开头）。只在一个房间里时可以省略；在多个房间里且没有配置默认房间时必填，先调用 list_rooms。"`
 }
 
 // ---- 公共工具方法 ----
@@ -194,14 +199,25 @@ func (t *toolset) currentUser(ctx context.Context) (*client.User, error) {
 	return u, nil
 }
 
-func (t *toolset) resolveRoomID(raw string) (string, error) {
+// resolveRoomID 依次取：参数、配置的默认房间、用户所在的唯一一个房间。
+func (t *toolset) resolveRoomID(ctx context.Context, raw string) (string, error) {
 	if v := strings.TrimSpace(raw); v != "" {
 		return v, nil
 	}
 	if t.defaultRoomID != "" {
 		return t.defaultRoomID, nil
 	}
-	return "", errors.New("[invalid_request] 缺少必填参数 room_id，且未配置默认房间 MUSICGO_ROOM_ID。下一步建议：先调用 list_rooms 获取房间 ID，再在参数中传 room_id；也可以在 MCP 客户端环境变量中设置 MUSICGO_ROOM_ID。")
+	rooms, err := t.client.ListRooms(ctx)
+	if err != nil {
+		return "", errors.New(t.formatError(opRead, "", "", err))
+	}
+	switch len(rooms) {
+	case 0:
+		return "", errors.New("[forbidden] 你还没有加入任何房间。下一步建议：告知用户向房主索取房间 ID 和邀请码，用同一个令牌加入房间后再试；不要反复重试。")
+	case 1:
+		return rooms[0].ID, nil
+	}
+	return "", errors.New("[invalid_request] 缺少必填参数 room_id：你在多个房间里，且未配置默认房间 MUSICGO_ROOM_ID。下一步建议：先调用 list_rooms 获取房间 ID，再在参数中传 room_id；也可以在 MCP 客户端环境变量中设置 MUSICGO_ROOM_ID。")
 }
 
 func missingEntryID(tool string) string {

@@ -294,6 +294,7 @@ https://<web-host>/rooms/<room_id>#token=<token>
 - 默认只监听 `127.0.0.1`，端口可配置：`--addr`/`--port` 参数，默认取环境变量 `MUSICGO_ADDR`（127.0.0.1）与 `MUSICGO_PORT`（8870）；启动时检查端口被占用则明确报错退出（本机有其他服务，绝不抢占）。
 - 数据库：SQLite（`--db` 参数或 `MUSICGO_DB` 环境变量，默认 `musicgo.db`），纯 Go 驱动，无需 cgo。
 - 曲目时长入队校验：需 > 0 且 ≤ 7 天（604800 秒），否则 `invalid_request`。
-- **静态托管**：`musicgo serve` 同时托管网页构建产物（`MUSICGO_WEB_DIST`，默认 `web/dist`，不存在则跳过）；`/v1/*` 走 API，其余路径找文件，找不到回退 `index.html`（SPA 路由如 `/rooms/<room_id>`）。
+- **静态托管**：`musicgo serve` 同时托管网页构建产物（`MUSICGO_WEB_DIST`，默认 `web/dist`，不存在则跳过）；`/v1/*` 走 API，`/mcp` 走 MCP 入口，其余路径找文件，找不到回退 `index.html`（SPA 路由如 `/rooms/<room_id>`）。
+- **MCP 远程入口**：`/mcp`（Streamable HTTP，无会话，只支持 `POST`），只认 `Authorization: Bearer`，不接受 `?token=`。用法见 [mcp/README.md](../mcp/README.md)。
 - **飞书接入**（详见 [lark.md](lark.md)）：配置 `MUSICGO_LARK_APP_ID`/`MUSICGO_LARK_APP_SECRET` 后启用独立应用机器人（长连接）；`MUSICGO_LARK_DOMAIN`（feishu/lark/自定义 URL）、`MUSICGO_WEB_URL`（大屏链接根地址）、`MUSICGO_LARK_CARD_MIN_INTERVAL`、`MUSICGO_LARK_SEARCH_PER_MINUTE`；未配置凭据时该模块关闭，服务照常。
 - **内容拦截**（见 [filter.md](filter.md)）：配置 `MUSICGO_FILTER_DIR` 指向外部词表目录（读全部 `.txt`，一行一词），可选 `MUSICGO_FILTER_ALLOW` 指向放行词文件；未配置时照常启动并记录“内容拦截未开启”，配置但不可读或为空时启动失败。

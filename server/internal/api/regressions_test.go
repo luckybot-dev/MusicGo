@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -278,7 +279,8 @@ func TestStaticHostingAndRootRouting(t *testing.T) {
 	e.newUser("alice", domain.KindHuman)
 
 	statics := newStaticForTest(dir)
-	root := NewRootHandler(e.srv.Config.Handler, statics)
+	mcpH := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	root := NewRootHandler(e.srv.Config.Handler, mcpH, statics)
 	srv := httptest.NewServer(root)
 	defer srv.Close()
 
@@ -297,6 +299,10 @@ func TestStaticHostingAndRootRouting(t *testing.T) {
 	if sc := httpGetStatus(srv.URL + "/v1/whatever"); sc != 404 {
 		t.Fatalf("/v1 未知路径应 API 404，得到 %d", sc)
 	}
+	// /mcp 归 MCP 入口，不回退到网页
+	if sc := httpGetStatus(srv.URL + "/mcp"); sc != http.StatusTeapot {
+		t.Fatalf("/mcp 应归 MCP 入口，得到 %d", sc)
+	}
 	// 目录穿越：即使走真网络被客户端/服务端归一，也绝不能回出目录外文件内容
 	for _, p := range []string{"/../etc/passwd", "/..%2f..%2fetc%2fpasswd"} {
 		body := httpGetBody(srv.URL + p)
@@ -305,7 +311,7 @@ func TestStaticHostingAndRootRouting(t *testing.T) {
 		}
 	}
 	// 静态关闭（目录缺失）→ 其余路径 404，/v1 不受影响
-	empty := NewRootHandler(e.srv.Config.Handler, NewStaticHandler(t.TempDir()+"/none", nil))
+	empty := NewRootHandler(e.srv.Config.Handler, mcpH, NewStaticHandler(t.TempDir()+"/none", nil))
 	srv2 := httptest.NewServer(empty)
 	defer srv2.Close()
 	if sc := httpGetStatus(srv2.URL + "/"); sc != 404 {

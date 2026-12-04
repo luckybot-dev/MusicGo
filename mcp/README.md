@@ -1,11 +1,39 @@
 # musicgo-mcp
 
-MusicGo 的 MCP（Model Context Protocol）stdio 服务端：让 AI Agent 通过标准 MCP 工具查看房间、查看正在播放和队列、搜索、点歌（可代点）、撤回自己点的歌、投票切歌、直接切歌、暂停/继续。
+MusicGo 的 MCP（Model Context Protocol）工具：让 AI Agent 通过标准 MCP 工具查看房间、查看正在播放和队列、搜索、点歌（可代点）、撤回自己点的歌、投票切歌、直接切歌、暂停/继续。
+
+有两种接法，工具、身份和权限完全一样：
+
+- **远程**：服务端自带 `/mcp` 入口，只填地址和令牌，不用安装程序。
+- **本地**：在自己电脑上运行 `musicgo-mcp`，供只支持 stdio 的客户端使用。
+
+## 远程接入
+
+服务端启动后入口就是 `<服务端地址>/mcp`（Streamable HTTP），随网页和接口走同一个域名和反向代理，不用另外配置。把地址和令牌换成自己的：
+
+```json
+{
+  "mcpServers": {
+    "musicgo": {
+      "type": "http",
+      "url": "https://musicgo.example.com/mcp",
+      "headers": { "Authorization": "Bearer mgt_REDACTED" }
+    }
+  }
+}
+```
+
+- 令牌对应的用户要先加入房间，见[快速开始](#快速开始首次配置)。给每个 Agent 建自己的 `agent` 用户，不要共用令牌。
+- 只加入了一个房间时，工具不用传 `room_id`。
+- 令牌只能放在 `Authorization` 请求头里，不接受放在地址里。令牌等同于身份，公网使用必须走 HTTPS。
+- 入口不保存会话，服务端重启后客户端不用重连。只支持 `POST`。
+
+## 实现
 
 - 使用官方 [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk) `github.com/modelcontextprotocol/go-sdk/mcp`（v1.9.0）。
 - 只通过服务端 HTTP `/v1` 接口操作；**不直接读数据库，不引用服务端内部代码**。
 - 纯 Go、无 cgo；`CGO_ENABLED=0` 可直接构建与交叉编译。
-- stdio 传输；`stdout` 只承载 MCP JSON-RPC，日志和启动错误一律写 `stderr`。
+- 本地方式用 stdio 传输；`stdout` 只承载 MCP JSON-RPC，日志和启动错误一律写 `stderr`。
 
 ## 许可
 
@@ -28,7 +56,7 @@ MusicGo MCP 以 **GNU Affero General Public License v3.0（AGPL-3.0-only）** �
 | `pause_playback` | 暂停（仅 owner/admin） | `room_id`（可选） |
 | `resume_playback` | 继续（仅 owner/admin） | `room_id`（可选） |
 
-所有需要 `room_id` 的工具都可以省略该参数，此时使用环境变量 `MUSICGO_ROOM_ID`；如果也没有配置，会返回带 `list_rooms` 指引的错误。
+需要 `room_id` 的工具都可以省略该参数：先用环境变量 `MUSICGO_ROOM_ID`（仅本地方式），没有配置则用你所在的唯一一个房间；在多个房间里时返回带 `list_rooms` 指引的错误。
 
 `retract_track` / `vote_skip` / `skip_track` **必须显式传 `entry_id`**，工具不会自动代填：先调用 `get_queue` 或 `get_now_playing`，再用返回的最新 ID 操作，避免状态刚好切换时误操作到下一首。
 
@@ -72,7 +100,7 @@ done
 3. join 成功后，把 `MUSICGO_SERVER`、`MUSICGO_TOKEN`、`MUSICGO_ROOM_ID` 配到 MCP 客户端（见下一节），再启动。
 4. 启动后先调一次 `list_rooms`，确认能看到该房间；再调 `get_now_playing` 确认状态。
 
-## 配置（环境变量）
+## 本地方式的配置（环境变量）
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
@@ -80,7 +108,7 @@ done
 | `MUSICGO_TOKEN` | **是** | MusicGo 用户令牌（`mgt_*`）。缺失或为空时进程向 `stderr` 报错并以非零码退出。令牌不会写入日志、错误信息或仓库。 |
 | `MUSICGO_ROOM_ID` | 否 | 默认房间 ID。配置后需要 `room_id` 的工具可以省略该参数。 |
 
-## MCP 客户端配置示例
+## 本地方式的客户端配置示例
 
 以 Claude Desktop / 兼容 `mcpServers` 的客户端为例（把路径和令牌换成自己的）：
 
@@ -149,7 +177,7 @@ CGO_ENABLED=0 go build ./...
 CGO_ENABLED=0 go test ./... -count=1
 ```
 
-`e2e/` 会编译并启动真实的服务端（默认用仓库里的 `server/`，也可以用 `MUSICGO_SERVER_DIR` 指定），再以真实 stdio 调用全部工具，覆盖权限、重复点歌、点歌上限、过期 `entry_id` 和令牌不泄漏。它只用临时数据库、本机空闲端口和测试音源。
+`e2e/` 会编译并启动真实的服务端（默认用仓库里的 `server/`，也可以用 `MUSICGO_SERVER_DIR` 指定），再以真实 stdio 调用全部工具，并检查 `/mcp` 远程入口，覆盖权限、重复点歌、点歌上限、过期 `entry_id` 和令牌不泄漏。它只用临时数据库、本机空闲端口和测试音源。
 
 ## 设计边界
 
@@ -168,5 +196,6 @@ cmd/musicgo-mcp/      启动入口（环境变量、日志、stdio）
 internal/config/      环境变量读取与校验
 internal/client/      /v1 HTTP 客户端、类型、APIError、Idempotency-Key
 internal/tools/       MCP 工具注册、入参校验、输出格式化、错误翻译
+remote/               远程入口（Streamable HTTP），由服务端挂在 /mcp
 e2e/                  真实服务端 + 真实 MCP stdio 客户端端到端测试
 ```

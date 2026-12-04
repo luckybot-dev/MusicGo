@@ -158,8 +158,14 @@ func TestRegistersExactlyTheFocusedTools(t *testing.T) {
 }
 
 func TestMissingRoomIDGuidance(t *testing.T) {
-	ts := newMux(t, func(mux *http.ServeMux) {})
-	cs := connectSession(t, ts.URL, "") // 没有默认房间
+	rooms := []map[string]any{{"id": "r_room"}, {"id": "r_other"}}
+	ts := newMux(t, func(mux *http.ServeMux) {
+		baseHandlers(mux, fixtureSnapshot())
+		mux.HandleFunc("GET /v1/rooms", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{"rooms": rooms})
+		})
+	})
+	cs := connectSession(t, ts.URL, "") // 没有默认房间，在两个房间里
 	text, isErr := callTool(t, cs, "get_now_playing", map[string]any{})
 	if !isErr {
 		t.Fatalf("expected error, got %q", text)
@@ -168,6 +174,25 @@ func TestMissingRoomIDGuidance(t *testing.T) {
 		if !strings.Contains(text, fragment) {
 			t.Fatalf("error %q missing %q", text, fragment)
 		}
+	}
+}
+
+// 没有默认房间：只在一个房间里就用它，一个都没有则说明怎么加入。
+func TestOnlyRoomIsTheDefault(t *testing.T) {
+	rooms := []map[string]any{{"id": "r_room"}}
+	ts := newMux(t, func(mux *http.ServeMux) {
+		baseHandlers(mux, fixtureSnapshot())
+		mux.HandleFunc("GET /v1/rooms", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{"rooms": rooms})
+		})
+	})
+	cs := connectSession(t, ts.URL, "")
+	if text, isErr := callTool(t, cs, "get_now_playing", nil); isErr || !strings.Contains(text, "r_room") {
+		t.Fatalf("应使用唯一的房间: %s", text)
+	}
+	rooms = nil
+	if text, isErr := callTool(t, cs, "get_now_playing", nil); !isErr || !strings.Contains(text, "邀请码") {
+		t.Fatalf("应说明怎么加入房间: %s", text)
 	}
 }
 
