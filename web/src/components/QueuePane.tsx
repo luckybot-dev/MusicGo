@@ -31,7 +31,7 @@ export function QueuePane({
   return (
     <div className="pane-scroll">
       <div className="section-block">
-        <div className="field-row" style={{ justifyContent: 'space-between' }}>
+        <div className="field-row section-header-row">
           <h3 className="section-heading">待播队列（{entries.length} 首）</h3>
           {!reorderPerm.allowed && <span className="row-sub">{reorderPerm.reason}</span>}
         </div>
@@ -54,13 +54,8 @@ export function QueuePane({
               const busy = busyEntryId === entry.id
 
               return (
-                <div key={entry.id} className="list-row">
-                  <span
-                    className="tnum"
-                    style={{ width: '1.75rem', color: 'var(--ink-dim)', fontSize: '0.8125rem' }}
-                  >
-                    {idx + 1}
-                  </span>
+                <div key={entry.id} className="list-row queue-row">
+                  <span className="tnum queue-index">{idx + 1}</span>
                   <div className="row-main">
                     <div className="row-title" title={entry.track.title}>
                       {entry.track.title}
@@ -69,47 +64,49 @@ export function QueuePane({
                       {entry.track.artist} · 点歌：{formatEntryRequester(memberMap, entry.requested_by, entry.on_behalf_of)}
                     </div>
                   </div>
-                  <span className="tnum row-sub" style={{ flexShrink: 0 }}>
+                  <span className="tnum row-sub queue-duration">
                     {formatTime(entry.track.duration_sec)}
                   </span>
-                  <div className="row-actions">
-                    {reorderPerm.allowed && (
-                      <>
+                  {(reorderPerm.allowed || retractPerm.allowed) && (
+                    <div className="row-actions queue-row-actions">
+                      {reorderPerm.allowed && (
+                        <>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            disabled={busy || idx === 0}
+                            title="上移"
+                            aria-label={`上移 ${entry.track.title}`}
+                            onClick={() => onMove(entry.id, idx - 1)}
+                          >
+                            <ArrowUp size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            disabled={busy || idx === entries.length - 1}
+                            title="下移"
+                            aria-label={`下移 ${entry.track.title}`}
+                            onClick={() => onMove(entry.id, idx + 1)}
+                          >
+                            <ArrowDown size={15} />
+                          </button>
+                        </>
+                      )}
+                      {retractPerm.allowed && (
                         <button
                           type="button"
                           className="icon-btn"
-                          disabled={busy || idx === 0}
-                          title="上移"
-                          aria-label={`上移 ${entry.track.title}`}
-                          onClick={() => onMove(entry.id, idx - 1)}
+                          disabled={busy}
+                          title="撤回点歌"
+                          aria-label={`撤回 ${entry.track.title}`}
+                          onClick={() => onRetract(entry.id)}
                         >
-                          <ArrowUp size={15} />
+                          <Trash2 size={15} />
                         </button>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          disabled={busy || idx === entries.length - 1}
-                          title="下移"
-                          aria-label={`下移 ${entry.track.title}`}
-                          onClick={() => onMove(entry.id, idx + 1)}
-                        >
-                          <ArrowDown size={15} />
-                        </button>
-                      </>
-                    )}
-                    {retractPerm.allowed && (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        disabled={busy}
-                        title="撤回点歌"
-                        aria-label={`撤回 ${entry.track.title}`}
-                        onClick={() => onRetract(entry.id)}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )
             })}

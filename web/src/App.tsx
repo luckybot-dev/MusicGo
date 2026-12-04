@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Disc3,
   FastForward,
+  FileText,
+  ListMusic,
   Maximize2,
   Minimize2,
   Music,
   Pause,
   Play,
+  Search,
+  Settings2,
   SkipForward,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react'
 import { EntryPrompt } from './components/EntryPrompt'
 import { FogBackdrop } from './components/FogBackdrop'
@@ -31,6 +37,16 @@ import {
   consumeBrowserUrlCredentials,
   saveStoredCredentials,
 } from './lib/credentials'
+import {
+  classifyLayoutMode,
+  detectWebVolumeSupport,
+  getYouTubeMinDimensions,
+  isCompactLayout,
+  isEditableElement,
+  isVirtualKeyboardOpen,
+  type LayoutMode,
+  type MobileTabId,
+} from './lib/mobile'
 import {
   canControlPlayback,
   canDirectSkip,
@@ -80,6 +96,14 @@ const TABS: Array<{ id: TabId; label: string }> = [
   { id: 'room', label: '房间' },
 ]
 
+const MOBILE_TABS: Array<{ id: MobileTabId; label: string }> = [
+  { id: 'now', label: '播放' },
+  { id: 'lyrics', label: '歌词' },
+  { id: 'queue', label: '队列' },
+  { id: 'request', label: '点歌' },
+  { id: 'room', label: '房间' },
+]
+
 // Used until the server answers, and with older servers that have no source list.
 // For servers too old to list their sources.
 const DEFAULT_SOURCES: SourceInfo[] = [
@@ -115,6 +139,14 @@ export function App() {
   const [clockOffsetMs, setClockOffsetMs] = useState(0)
 
   const [activeTab, setActiveTab] = useState<TabId>('lyrics')
+  const [mobileTab, setMobileTab] = useState<MobileTabId>('now')
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
+    typeof window !== 'undefined'
+      ? classifyLayoutMode(window.innerWidth, window.innerHeight)
+      : 'desktop',
+  )
+  const [keyboardOpen, setKeyboardOpen] = useState(false)
+  const webVolumeSupported = useMemo(() => detectWebVolumeSupport(), [])
   const [positionSec, setPositionSec] = useState(0)
   const [scrubPreview, setScrubPreview] = useState<number | null>(null)
   const [volume, setVolume] = useState<number>(loadLocalVolume)
@@ -172,6 +204,48 @@ export function App() {
     setMe(null)
     setRoomState(INITIAL_ROOM_STATE)
     setAuthError((prev) => (preserveKickNotice && prev === '你已被移出房间' ? prev : message))
+  }, [])
+
+  const selectPanelTab = useCallback((tab: TabId) => {
+    setActiveTab(tab)
+    setMobileTab(tab)
+  }, [])
+
+  // Track responsive layout mode across window resize and orientation changes
+  useEffect(() => {
+    const updateLayout = () => {
+      setLayoutMode(classifyLayoutMode(window.innerWidth, window.innerHeight))
+    }
+    updateLayout()
+    window.addEventListener('resize', updateLayout)
+    window.addEventListener('orientationchange', updateLayout)
+    return () => {
+      window.removeEventListener('resize', updateLayout)
+      window.removeEventListener('orientationchange', updateLayout)
+    }
+  }, [])
+
+  // Detect software keyboard visibility via visualViewport so bottom chrome yields to search & results
+  useEffect(() => {
+    const updateKeyboard = () => {
+      const vvHeight = window.visualViewport?.height ?? window.innerHeight
+      setKeyboardOpen(
+        isVirtualKeyboardOpen(
+          window.innerHeight,
+          vvHeight,
+          isEditableElement(document.activeElement),
+        ),
+      )
+    }
+    const vv = window.visualViewport
+    vv?.addEventListener('resize', updateKeyboard)
+    window.addEventListener('focusin', updateKeyboard)
+    window.addEventListener('focusout', updateKeyboard)
+    return () => {
+      vv?.removeEventListener('resize', updateKeyboard)
+      window.removeEventListener('focusin', updateKeyboard)
+      window.removeEventListener('focusout', updateKeyboard)
+    }
   }, [])
 
   // Track prefers-reduced-motion
@@ -580,6 +654,28 @@ export function App() {
     }
   }, [api, roomId, snapshot, actor, autoplayBlocked, currentTrack?.source])
 
+  const handleMediaPlay = useCallback(() => {
+    if (!api || !roomId || !snapshot?.playback.entry_id) return
+    if (!canControlPlayback(actor).allowed) return
+    if (snapshot.playback.status === 'paused') {
+      void api.resume(roomId, snapshot.playback.entry_id).catch((err) => {
+        setControlError(formatApiErrorMessage(err))
+      })
+    } else if (autoplayBlocked) {
+      audioRef.current?.unlockAndPlay()
+    }
+  }, [api, roomId, snapshot, actor, autoplayBlocked])
+
+  const handleMediaPause = useCallback(() => {
+    if (!api || !roomId || !snapshot?.playback.entry_id) return
+    if (!canControlPlayback(actor).allowed) return
+    if (snapshot.playback.status === 'playing') {
+      void api.pause(roomId, snapshot.playback.entry_id).catch((err) => {
+        setControlError(formatApiErrorMessage(err))
+      })
+    }
+  }, [api, roomId, snapshot, actor])
+
   const handleSeek = useCallback(
     async (targetSec: number) => {
       if (!api || !roomId || !snapshot?.playback.entry_id) return
@@ -789,8 +885,8 @@ export function App() {
       source: 'youtube',
       query,
     }))
-    setActiveTab('request')
-  }, [updateYtRecovery])
+    selectPanelTab('request')
+  }, [updateYtRecovery, selectPanelTab])
 
   // Unattended 2-minute countdown for 101/150: cancelled and restarted when deadlineMs updates
   const recoveryEntryId = ytRecovery?.entryId ?? null
@@ -931,7 +1027,7 @@ export function App() {
         })
       } else if (e.key === '/') {
         e.preventDefault()
-        setActiveTab('request')
+        selectPanelTab('request')
         window.setTimeout(() => requestInputRef.current?.focus(), 0)
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault()
@@ -941,7 +1037,7 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [snapshot, handleTogglePlayPause, toggleFullscreen])
+  }, [snapshot, handleTogglePlayPause, toggleFullscreen, selectPanelTab])
 
   if (!token || (!snapshot && authError)) {
     return (
@@ -1007,8 +1103,30 @@ export function App() {
       ? playerErrorByEntry.message
       : null
 
+  const isPhonePortrait = layoutMode === 'phone-portrait'
+  const isCompact = isCompactLayout(layoutMode)
+  const effectiveIdle = layoutMode === 'desktop' && isIdle && wsStatus === 'connected'
+  const ytMinDims = getYouTubeMinDimensions(layoutMode)
+  const showMobileListenBanner = showListenBtn && isCompact
+  const showMiniPlayer = isPhonePortrait && mobileTab !== 'now' && !keyboardOpen && Boolean(currentEntry)
+  const showBottomNav = isPhonePortrait && !keyboardOpen
+  const hideLeftOnMobile = isPhonePortrait && mobileTab !== 'now'
+  const hideRightOnMobile = isPhonePortrait && mobileTab === 'now'
+
+  const handleUnlockListen = () => {
+    if (isAudio) {
+      audioRef.current?.unlockAndPlay()
+    } else {
+      ytRef.current?.unlockAndPlay()
+    }
+  }
+
   return (
-    <div className="stage-root">
+    <div
+      className="stage-root"
+      data-layout={layoutMode}
+      data-keyboard={keyboardOpen ? 'open' : 'closed'}
+    >
       <FogBackdrop
         tint={tint}
         playing={playbackStatus === 'playing'}
@@ -1029,43 +1147,62 @@ export function App() {
           </div>
         )}
 
-        <header className={`topbar ${isIdle && wsStatus === 'connected' ? 'topbar--idle' : ''}`}>
-          <nav className="tabs-row" role="tablist" aria-label="功能视图">
-            {TABS.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === tab.id}
-                className={`tab-btn ${activeTab === tab.id ? 'tab-btn--active' : ''}`}
-                onClick={() => setActiveTab(tab.id)}
-              >
-                {tab.label}
-                {tab.id === 'queue' && pendingQueue.length > 0 ? ` (${pendingQueue.length})` : ''}
-              </button>
-            ))}
-          </nav>
+        <header className={`topbar ${effectiveIdle ? 'topbar--idle' : ''}`}>
+          {!isPhonePortrait && (
+            <nav className="tabs-row" role="tablist" aria-label="功能视图">
+              {TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === tab.id}
+                  className={`tab-btn ${activeTab === tab.id ? 'tab-btn--active' : ''}`}
+                  onClick={() => selectPanelTab(tab.id)}
+                >
+                  {tab.label}
+                  {tab.id === 'queue' && pendingQueue.length > 0 ? ` (${pendingQueue.length})` : ''}
+                </button>
+              ))}
+            </nav>
+          )}
 
           <div className="room-meta">
             <span className="room-title-label" title={snapshot.name}>
               {snapshot.name}
             </span>
-            <span className="tnum">{snapshot.online.length} 人在线</span>
-            <span className="conn-status">
-              <span className={`status-dot ${statusMeta.dot}`} />
-              <span>{statusMeta.label}</span>
+            <span className="room-meta-right">
+              <span className="tnum">{snapshot.online.length} 人在线</span>
+              <span className="conn-status">
+                <span className={`status-dot ${statusMeta.dot}`} />
+                <span>{statusMeta.label}</span>
+              </span>
+              {layoutMode === 'desktop' && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={isFullscreen ? '退出全屏 (F)' : '全屏显示 (F)'}
+                  aria-label={isFullscreen ? '退出全屏' : '全屏显示'}
+                  onClick={toggleFullscreen}
+                >
+                  {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                </button>
+              )}
             </span>
-            <button
-              type="button"
-              className="icon-btn"
-              title={isFullscreen ? '退出全屏 (F)' : '全屏显示 (F)'}
-              aria-label={isFullscreen ? '退出全屏' : '全屏显示'}
-              onClick={toggleFullscreen}
-            >
-              {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-            </button>
           </div>
         </header>
+
+        {showMobileListenBanner && (
+          <button
+            type="button"
+            className="listen-banner-btn"
+            data-testid="mobile-listen-banner"
+            onClick={handleUnlockListen}
+          >
+            <Volume2 size={18} />
+            <span>开始收听</span>
+            <span className="listen-banner-hint">点此解锁浏览器声音播放</span>
+          </button>
+        )}
 
         {sources.some((s) => s.id === 'youtube') && envHints.isIpAddress && !ipBannerDismissed && (
           <div className="disconnect-banner" role="status" data-testid="ip-origin-banner">
@@ -1085,7 +1222,12 @@ export function App() {
 
         <main className="main-grid">
           {/* Left Column: Media / Cover, Metadata, Progress, Transport, Volume */}
-          <section className="left-col" aria-label="正在播放">
+          <section
+            className={`left-col ${hideLeftOnMobile ? 'mobile-panel-hidden' : ''}`}
+            data-youtube={isYouTube ? 'true' : 'false'}
+            aria-label="正在播放"
+            aria-hidden={hideLeftOnMobile || undefined}
+          >
             <div className="media-slot">
               {isYouTube && currentEntry ? (
                 <YouTubePlayer
@@ -1097,6 +1239,8 @@ export function App() {
                   getExpectedPositionSec={getExpectedPositionSec}
                   volume={volume}
                   audioUnlocked={audioUnlocked}
+                  minWidth={ytMinDims.minWidth}
+                  minHeight={ytMinDims.minHeight}
                   onAudioUnlocked={() => setAudioUnlocked(true)}
                   onAutoplayBlockedChange={setAutoplayBlocked}
                   onErrorReport={handleYouTubeError}
@@ -1116,6 +1260,9 @@ export function App() {
                   onAutoplayBlockedChange={setAutoplayBlocked}
                   onError={handleAudioError}
                   onEnded={handlePlayerEnded}
+                  onMediaPlay={playbackPerm.allowed ? handleMediaPlay : undefined}
+                  onMediaPause={playbackPerm.allowed ? handleMediaPause : undefined}
+                  onMediaNextTrack={directSkipPerm.allowed ? handleSkip : undefined}
                 />
               ) : (
                 <div className="cover-frame">
@@ -1136,175 +1283,238 @@ export function App() {
               )}
             </div>
 
-            <div className="track-meta">
-              <h1 className="track-title" title={currentTrack?.title ?? '当前房间空闲'}>
-                {currentTrack ? currentTrack.title : '当前房间空闲'}
-              </h1>
-              <div className="track-artist" title={currentTrack?.artist}>
-                {currentTrack ? currentTrack.artist : '在右侧「点歌」中添加第一首歌曲'}
-              </div>
-              {currentEntry && (
-                <div className="track-requester">
-                  <span>点歌：{requester?.name ?? currentEntry.requested_by}</span>
-                  {requester?.kind === 'agent' && <span className="role-tag">AI 点歌</span>}
-                  {currentEntry.on_behalf_of && (
-                    <span className="role-tag">
-                      代 {behalfMember?.name ?? currentEntry.on_behalf_of}
-                    </span>
-                  )}
-                  {playbackStatus === 'paused' && <span className="role-tag">已暂停</span>}
+            <div className="player-details">
+              <div className="track-meta">
+                <h1 className="track-title" title={currentTrack?.title ?? '当前房间空闲'}>
+                  {currentTrack ? currentTrack.title : '当前房间空闲'}
+                </h1>
+                <div className="track-artist" title={currentTrack?.artist}>
+                  {currentTrack
+                    ? currentTrack.artist
+                    : isPhonePortrait
+                      ? '点底部「点歌」添加第一首歌曲'
+                      : '在右侧「点歌」中添加第一首歌曲'}
                 </div>
-              )}
-            </div>
+                {currentEntry && (
+                  <div className="track-requester">
+                    <span className="requester-name">
+                      点歌：{requester?.name ?? currentEntry.requested_by}
+                    </span>
+                    {requester?.kind === 'agent' && <span className="role-tag">AI 点歌</span>}
+                    {currentEntry.on_behalf_of && (
+                      <span className="role-tag">
+                        代 {behalfMember?.name ?? currentEntry.on_behalf_of}
+                      </span>
+                    )}
+                    {playbackStatus === 'paused' && <span className="role-tag">已暂停</span>}
+                  </div>
+                )}
+              </div>
 
-            <div className="scrubber-wrap">
-              <input
-                type="range"
-                className="scrubber-range"
-                aria-label="播放进度"
-                min={0}
-                max={maxDuration}
-                step={0.5}
-                value={Math.min(shownPosition, maxDuration)}
-                disabled={!currentEntry || !playbackPerm.allowed || durationSec === null}
-                title={!playbackPerm.allowed ? playbackPerm.reason : undefined}
-                style={{
-                  background: `linear-gradient(to right, var(--accent) ${progressPct}%, rgba(255,255,255,0.18) ${progressPct}%)`,
-                }}
-                onChange={(e) => setScrubPreview(Number(e.currentTarget.value))}
-                onMouseUp={(e) => {
-                  const target = Number(e.currentTarget.value)
-                  setScrubPreview(null)
-                  void handleSeek(target)
-                }}
-                onTouchEnd={(e) => {
-                  const target = Number(e.currentTarget.value)
-                  setScrubPreview(null)
-                  void handleSeek(target)
-                }}
-                onKeyUp={(e) => {
-                  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+              <div className="scrubber-wrap">
+                <input
+                  type="range"
+                  className="scrubber-range"
+                  aria-label="播放进度"
+                  min={0}
+                  max={maxDuration}
+                  step={0.5}
+                  value={Math.min(shownPosition, maxDuration)}
+                  disabled={!currentEntry || !playbackPerm.allowed || durationSec === null}
+                  title={!playbackPerm.allowed ? playbackPerm.reason : undefined}
+                  style={{
+                    backgroundImage: `linear-gradient(to right, var(--accent) ${progressPct}%, rgba(255,255,255,0.18) ${progressPct}%)`,
+                  }}
+                  onChange={(e) => setScrubPreview(Number(e.currentTarget.value))}
+                  onMouseUp={(e) => {
                     const target = Number(e.currentTarget.value)
                     setScrubPreview(null)
                     void handleSeek(target)
-                  }
-                }}
-              />
-              <div className="scrubber-times tnum">
-                <span>{formatTime(currentEntry ? shownPosition : 0)}</span>
-                <span>
-                  {currentEntry
-                    ? durationSec !== null
-                      ? `-${formatTime(Math.max(0, durationSec - shownPosition))} / ${formatTime(durationSec)}`
-                      : '直播或未知时长'
-                    : '--:--'}
-                </span>
+                  }}
+                  onTouchEnd={(e) => {
+                    const target = Number(e.currentTarget.value)
+                    setScrubPreview(null)
+                    void handleSeek(target)
+                  }}
+                  onKeyUp={(e) => {
+                    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                      const target = Number(e.currentTarget.value)
+                      setScrubPreview(null)
+                      void handleSeek(target)
+                    }
+                  }}
+                />
+                <div className="scrubber-times tnum">
+                  <span>{formatTime(currentEntry ? shownPosition : 0)}</span>
+                  <span>
+                    {currentEntry
+                      ? durationSec !== null
+                        ? `-${formatTime(Math.max(0, durationSec - shownPosition))} / ${formatTime(durationSec)}`
+                        : '直播或未知时长'
+                      : '--:--'}
+                  </span>
+                </div>
               </div>
-            </div>
 
-            <div className="transport-row">
-              {playbackPerm.allowed && (
-                <button
-                  type="button"
-                  className="primary-btn"
-                  disabled={!currentEntry}
-                  onClick={() => void handleTogglePlayPause()}
-                  title="播放 / 暂停（空格）"
-                >
-                  {playbackStatus === 'playing' ? <Pause size={16} /> : <Play size={16} />}
-                  <span>{playbackStatus === 'playing' ? '暂停' : '继续'}</span>
-                </button>
-              )}
+              <div className="transport-row">
+                {playbackPerm.allowed && (
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    disabled={!currentEntry}
+                    onClick={() => void handleTogglePlayPause()}
+                    title="播放 / 暂停（空格）"
+                  >
+                    {playbackStatus === 'playing' ? <Pause size={16} /> : <Play size={16} />}
+                    <span>{playbackStatus === 'playing' ? '暂停' : '继续'}</span>
+                  </button>
+                )}
 
-              {directSkipPerm.allowed && (
+                {directSkipPerm.allowed && (
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    disabled={!currentEntry}
+                    onClick={() => void handleSkip()}
+                  >
+                    <SkipForward size={15} />
+                    <span>切歌</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   className="secondary-btn"
-                  disabled={!currentEntry}
-                  onClick={() => void handleSkip()}
+                  disabled={!votePerm.allowed}
+                  title={votePerm.reason}
+                  onClick={() => void handleVoteSkip()}
                 >
-                  <SkipForward size={15} />
-                  <span>切歌</span>
+                  <FastForward size={15} />
+                  <span className="tnum">
+                    {alreadyVoted ? '已投切歌' : '投票切歌'} {snapshot.votes.count}/{snapshot.votes.threshold}
+                  </span>
                 </button>
-              )}
 
-              <button
-                type="button"
-                className="secondary-btn"
-                disabled={!votePerm.allowed}
-                title={votePerm.reason}
-                onClick={() => void handleVoteSkip()}
-              >
-                <FastForward size={15} />
-                <span className="tnum">
-                  {alreadyVoted ? '已投切歌' : '投票切歌'} {snapshot.votes.count}/{snapshot.votes.threshold}
-                </span>
-              </button>
-
-              {showListenBtn && (
-                <button
-                  type="button"
-                  className="listen-unlock-btn"
-                  onClick={() =>
-                    isAudio ? audioRef.current?.unlockAndPlay() : ytRef.current?.unlockAndPlay()
-                  }
-                >
-                  <Volume2 size={15} />
-                  <span>开始收听</span>
-                </button>
-              )}
-            </div>
-
-            <div className={`volume-row ${isIdle && wsStatus === 'connected' ? 'volume-row--idle' : ''}`}>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={volume === 0 ? '取消静音' : '静音'}
-                onClick={() => {
-                  const next = volume === 0 ? 80 : 0
-                  setVolume(next)
-                  try {
-                    window.localStorage.setItem(VOLUME_STORAGE_KEY, String(next))
-                  } catch {
-                    // ignore
-                  }
-                }}
-              >
-                {volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
-              </button>
-              <input
-                type="range"
-                className="volume-range"
-                aria-label="本机音量"
-                min={0}
-                max={100}
-                value={volume}
-                onChange={(e) => {
-                  const next = Number(e.target.value)
-                  setVolume(next)
-                  try {
-                    window.localStorage.setItem(VOLUME_STORAGE_KEY, String(next))
-                  } catch {
-                    // ignore
-                  }
-                }}
-              />
-              <span className="tnum" style={{ fontSize: '0.75rem', minWidth: '2rem' }}>
-                {volume}%
-              </span>
-            </div>
-
-            {((!activeYtRecovery && activePlayerError) || controlError) && (
-              <div className="inline-notice" role="alert">
-                <strong>{!activeYtRecovery && activePlayerError ? '播放异常' : '操作提示'}</strong>
-                <span>{!activeYtRecovery && activePlayerError ? activePlayerError : controlError}</span>
+                {showListenBtn && !showMobileListenBanner && (
+                  <button
+                    type="button"
+                    className="listen-unlock-btn"
+                    onClick={handleUnlockListen}
+                  >
+                    <Volume2 size={15} />
+                    <span>开始收听</span>
+                  </button>
+                )}
               </div>
-            )}
+
+              {webVolumeSupported && (
+                <div
+                  className={`volume-row ${effectiveIdle ? 'volume-row--idle' : ''}`}
+                  data-testid="volume-control-row"
+                >
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={volume === 0 ? '取消静音' : '静音'}
+                    onClick={() => {
+                      const next = volume === 0 ? 80 : 0
+                      setVolume(next)
+                      try {
+                        window.localStorage.setItem(VOLUME_STORAGE_KEY, String(next))
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                  >
+                    {volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                  </button>
+                  <input
+                    type="range"
+                    className="volume-range"
+                    aria-label="本机音量"
+                    min={0}
+                    max={100}
+                    value={volume}
+                    onChange={(e) => {
+                      const next = Number(e.target.value)
+                      setVolume(next)
+                      try {
+                        window.localStorage.setItem(VOLUME_STORAGE_KEY, String(next))
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                  />
+                  <span className="tnum" style={{ fontSize: '0.75rem', minWidth: '2rem' }}>
+                    {volume}%
+                  </span>
+                </div>
+              )}
+
+              {((!activeYtRecovery && activePlayerError) || controlError) && (
+                <div className="inline-notice inline-notice--dismissible" role="alert">
+                  <div className="inline-notice-body">
+                    <strong>{!activeYtRecovery && activePlayerError ? '播放异常' : '操作提示'}</strong>
+                    <span>{!activeYtRecovery && activePlayerError ? activePlayerError : controlError}</span>
+                  </div>
+                  {controlError && (activeYtRecovery || !activePlayerError) && (
+                    <button
+                      type="button"
+                      className="icon-btn notice-close-btn"
+                      aria-label="关闭提示"
+                      onClick={() => setControlError(null)}
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {isPhonePortrait && mobileTab === 'now' && activeYtRecovery && (
+                <YouTubeRecoveryCard
+                  recovery={activeYtRecovery}
+                  nowMs={recoveryNowMs}
+                  envHints={envHints}
+                  hasRecentYouTubeSuccess={hasRecentYouTubeSuccess}
+                  reportBusy={reportUnplayableBusy}
+                  onOpenLogin={() => handleOpenYouTubeLogin(activeYtRecovery.videoId)}
+                  onRetryPlay={() => triggerRecoveryRetry('manual')}
+                  onJumpToSwitchVersion={handleJumpToSwitchVersion}
+                  onReportUnplayable={() => void handleManualReportUnplayable()}
+                />
+              )}
+
+              {isPhonePortrait && mobileTab === 'now' && skipNotice && (
+                <div
+                  className="inline-notice inline-notice--dismissible"
+                  role="status"
+                  data-testid="youtube-skip-notice"
+                >
+                  <div className="inline-notice-body">
+                    <strong>已投出「无法播放」切歌票</strong>
+                    <span>{skipNotice.message}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-btn notice-close-btn"
+                    aria-label="关闭切歌提示"
+                    onClick={() => setSkipNotice(null)}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
+            </div>
           </section>
 
           {/* Right Column: External Playback Notices + Tabbed Stage */}
-          <section className="right-col" aria-label="房间面板">
-            {activeYtRecovery &&
+          <section
+            className={`right-col ${hideRightOnMobile ? 'mobile-panel-hidden' : ''}`}
+            aria-label="房间面板"
+            aria-hidden={hideRightOnMobile || undefined}
+          >
+            {!hideRightOnMobile &&
+              activeYtRecovery &&
               (activeTab === 'lyrics' ? (
                 <YouTubeRecoveryCard
                   recovery={activeYtRecovery}
@@ -1330,14 +1540,14 @@ export function App() {
                   <button
                     type="button"
                     className="mini-btn"
-                    onClick={() => setActiveTab('lyrics')}
+                    onClick={() => selectPanelTab('lyrics')}
                   >
                     恢复操作
                   </button>
                 </div>
               ))}
 
-            {skipNotice && (
+            {!hideRightOnMobile && skipNotice && (
               <div className="inline-notice yt-right-notice" role="status" data-testid="youtube-skip-notice">
                 <strong>已投出「无法播放」切歌票</strong>
                 <span>{skipNotice.message}</span>
@@ -1354,8 +1564,9 @@ export function App() {
                 getExpectedPositionSec={getExpectedPositionSec}
                 canSeek={Boolean(currentEntry && playbackPerm.allowed && durationSec !== null)}
                 seekDisabledReason={playbackPerm.reason}
-                idle={isIdle && wsStatus === 'connected'}
+                idle={effectiveIdle}
                 reducedMotion={reducedMotion}
+                compact={layoutMode === 'phone-portrait' || layoutMode === 'phone-landscape'}
                 onFetchLyrics={handleFetchLyrics}
                 onSeek={(sec) => void handleSeek(sec)}
               />
@@ -1509,6 +1720,141 @@ export function App() {
             )}
           </section>
         </main>
+
+        {showMiniPlayer && currentTrack && (
+          <div className="mini-player" data-testid="mobile-mini-player" aria-label="正在播放快捷条">
+            <div className="mini-player-progress" aria-hidden="true">
+              <div
+                className="mini-player-progress-fill"
+                style={{ transform: `scaleX(${progressPct / 100})` }}
+              />
+            </div>
+            <div className="mini-player-inner">
+              <button
+                type="button"
+                className="mini-player-main"
+                onClick={() => setMobileTab('now')}
+                aria-label={`回到正在播放：${currentTrack.title}`}
+              >
+                <div className="mini-player-thumb">
+                  {currentTrack.cover_url ? (
+                    <img
+                      src={currentTrack.cover_url}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <Music size={18} />
+                  )}
+                </div>
+                <div className="mini-player-text">
+                  <div className="mini-player-title">{currentTrack.title}</div>
+                  <div className="mini-player-sub tnum">
+                    <span>{currentTrack.artist}</span>
+                    <span>
+                      {' · '}
+                      {playbackStatus === 'paused'
+                        ? '已暂停'
+                        : durationSec !== null
+                          ? `${formatTime(shownPosition)} / ${formatTime(durationSec)}`
+                          : formatTime(shownPosition)}
+                    </span>
+                  </div>
+                </div>
+              </button>
+
+              <div className="mini-player-actions">
+                {playbackPerm.allowed && (
+                  <button
+                    type="button"
+                    className="icon-btn mini-player-btn"
+                    data-testid="mini-player-playpause"
+                    aria-label={playbackStatus === 'playing' ? '暂停' : '继续'}
+                    onClick={() => void handleTogglePlayPause()}
+                  >
+                    {playbackStatus === 'playing' ? <Pause size={18} /> : <Play size={18} />}
+                  </button>
+                )}
+                {directSkipPerm.allowed ? (
+                  <button
+                    type="button"
+                    className="icon-btn mini-player-btn"
+                    data-testid="mini-player-skip"
+                    aria-label="切歌"
+                    onClick={() => void handleSkip()}
+                  >
+                    <SkipForward size={18} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="icon-btn mini-player-btn"
+                    data-testid="mini-player-vote-skip"
+                    disabled={!votePerm.allowed}
+                    aria-label={alreadyVoted ? '已投切歌' : '投票切歌'}
+                    onClick={() => void handleVoteSkip()}
+                  >
+                    <FastForward size={18} />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {showBottomNav && (
+          <nav
+            className="mobile-bottom-nav"
+            role="tablist"
+            aria-label="功能视图"
+            data-testid="mobile-bottom-nav"
+          >
+            {MOBILE_TABS.map((tab) => {
+              const selected = mobileTab === tab.id
+              const Icon =
+                tab.id === 'now'
+                  ? Disc3
+                  : tab.id === 'lyrics'
+                    ? FileText
+                    : tab.id === 'queue'
+                      ? ListMusic
+                      : tab.id === 'request'
+                        ? Search
+                        : Settings2
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  className={`mobile-nav-btn ${selected ? 'mobile-nav-btn--active' : ''}`}
+                  onClick={() => {
+                    if (tab.id === 'now') {
+                      setMobileTab('now')
+                    } else {
+                      selectPanelTab(tab.id)
+                    }
+                  }}
+                >
+                  <span className="mobile-nav-icon">
+                    <Icon size={20} />
+                    {tab.id === 'queue' && pendingQueue.length > 0 && (
+                      <span className="mobile-nav-count tnum" aria-hidden="true">
+                        {pendingQueue.length > 99 ? '99+' : pendingQueue.length}
+                      </span>
+                    )}
+                  </span>
+                  <span className="mobile-nav-label">
+                    {tab.label}
+                    {tab.id === 'queue' && pendingQueue.length > 0 ? (
+                      <span className="sr-only"> ({pendingQueue.length})</span>
+                    ) : null}
+                  </span>
+                </button>
+              )
+            })}
+          </nav>
+        )}
       </div>
     </div>
   )

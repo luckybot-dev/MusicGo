@@ -138,6 +138,8 @@ interface YouTubePlayerProps {
   onPlaybackHealthy?: (entryId: string, videoId: string) => void
   onReadyWhilePaused?: (entryId: string) => void
   onEnded: (entryId: string) => void
+  minWidth?: number
+  minHeight?: number
 }
 
 export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>(
@@ -155,6 +157,8 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       onPlaybackHealthy,
       onReadyWhilePaused,
       onEnded,
+      minWidth = 480,
+      minHeight = 270,
     },
     ref,
   ) {
@@ -246,18 +250,20 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       [],
     )
 
-    // Track actual visibility (only play when player is visible and >= 480x270)
+    // Track actual visibility (only play when player is visible and meets minimum dimensions)
     useEffect(() => {
       const el = wrapRef.current
       if (!el) return
 
+      let lastIntersecting = true
       const updateVis = (intersecting: boolean) => {
+        lastIntersecting = intersecting
         const rect = el.getBoundingClientRect()
         const vis =
           intersecting &&
           document.visibilityState === 'visible' &&
-          rect.width >= 480 &&
-          rect.height >= 270
+          rect.width >= minWidth &&
+          rect.height >= minHeight
         visibleRef.current = vis
         setIsVisible(vis)
       }
@@ -271,16 +277,24 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       )
       io.observe(el)
 
-      const onVisChange = () => updateVis(true)
+      const ro =
+        typeof ResizeObserver !== 'undefined'
+          ? new ResizeObserver(() => updateVis(lastIntersecting))
+          : null
+      ro?.observe(el)
+
+      const onVisChange = () => updateVis(lastIntersecting)
       document.addEventListener('visibilitychange', onVisChange)
       window.addEventListener('resize', onVisChange)
+      updateVis(true)
 
       return () => {
         io.disconnect()
+        ro?.disconnect()
         document.removeEventListener('visibilitychange', onVisChange)
         window.removeEventListener('resize', onVisChange)
       }
-    }, [])
+    }, [minWidth, minHeight])
 
     // Initialize YT.Player once while mounted
     useEffect(() => {

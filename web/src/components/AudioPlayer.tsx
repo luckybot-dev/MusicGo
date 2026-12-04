@@ -1,6 +1,13 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react'
 import { Music } from 'lucide-react'
 import { MusicGoApiError } from '../lib/apiClient'
+import {
+  bindMediaSessionHandlers,
+  clearMediaSession,
+  updateMediaSessionMetadata,
+  updateMediaSessionPlaybackState,
+  updateMediaSessionPosition,
+} from '../lib/mediaSession'
 import { shouldCalibratePlayer } from '../lib/playbackSync'
 import type { PlaybackStatus, Track } from '../types/api'
 
@@ -24,12 +31,15 @@ interface AudioPlayerProps {
   /** The audio couldn't be played, after a few tries. */
   onError: (entryId: string, cause: unknown) => void
   onEnded: (entryId: string) => void
+  onMediaPlay?: () => void
+  onMediaPause?: () => void
+  onMediaNextTrack?: () => void
 }
 
 /** Plays tracks whose audio comes from the server (mygo-music plugins), in step with the room. */
 export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(
   function AudioPlayer(props, ref) {
-    const { entryId, track, status, volume } = props
+    const { entryId, track, status, volume, onMediaPlay, onMediaPause, onMediaNextTrack } = props
     const audioRef = useRef<HTMLAudioElement | null>(null)
     const propsRef = useRef(props)
     propsRef.current = props
@@ -132,6 +142,52 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(
     useEffect(() => {
       if (audioRef.current) audioRef.current.volume = Math.min(1, Math.max(0, volume / 100))
     }, [volume])
+
+    // Sync lock-screen / OS media controls via Media Session API without altering playback sync.
+    useEffect(() => {
+      updateMediaSessionMetadata({
+        title: track.title,
+        artist: track.artist,
+        coverUrl: track.cover_url,
+      })
+    }, [track.title, track.artist, track.cover_url])
+
+    useEffect(() => {
+      updateMediaSessionPlaybackState(status)
+    }, [status])
+
+    useEffect(() => {
+      bindMediaSessionHandlers({
+        onPlay: onMediaPlay ?? null,
+        onPause: onMediaPause ?? null,
+        onNextTrack: onMediaNextTrack ?? null,
+      })
+    }, [onMediaPlay, onMediaPause, onMediaNextTrack])
+
+    useEffect(() => {
+      const audio = audioRef.current
+      if (!audio) return
+      const syncPos = () => {
+        if (!Number.isFinite(audio.duration) || audio.duration <= 0) return
+        updateMediaSessionPosition(audio.duration, audio.currentTime, audio.playbackRate || 1)
+      }
+      audio.addEventListener('loadedmetadata', syncPos)
+      audio.addEventListener('play', syncPos)
+      audio.addEventListener('pause', syncPos)
+      audio.addEventListener('seeked', syncPos)
+      return () => {
+        audio.removeEventListener('loadedmetadata', syncPos)
+        audio.removeEventListener('play', syncPos)
+        audio.removeEventListener('pause', syncPos)
+        audio.removeEventListener('seeked', syncPos)
+      }
+    }, [])
+
+    useEffect(() => {
+      return () => {
+        clearMediaSession()
+      }
+    }, [])
 
     // Follow seeks in the room, and correct drift.
     useEffect(() => {

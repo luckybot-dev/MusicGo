@@ -137,20 +137,19 @@ export function RequestPane({
   }
 
   return (
-    <div className="pane-scroll">
-      <div className="section-block">
-        <div className="field-row" style={{ justifyContent: 'space-between' }}>
+    <div className="request-pane-shell">
+      <div className="section-block request-pane-head">
+        <div className="field-row section-header-row">
           <h3 className="section-heading">点歌或粘贴链接</h3>
           <span className="row-sub tnum">
             {limit === null ? `我的待播 ${pendingByMe} 首（无上限）` : `我的待播 ${pendingByMe} / ${limit} 首`}
           </span>
         </div>
 
-        <form className="field-row" onSubmit={handleSubmit}>
+        <form className="field-row request-form" onSubmit={handleSubmit}>
           {sources.length > 0 && (
             <select
-              className="text-input"
-              style={{ flex: '0 0 auto', width: '7.5rem' }}
+              className="text-input source-select"
               value={searchSource}
               onChange={(e) => setSource(e.target.value)}
               aria-label="搜索音源"
@@ -164,21 +163,22 @@ export function RequestPane({
           )}
           <input
             ref={inputRef}
-            className="text-input"
+            className="text-input request-search-input"
             type="text"
+            enterKeyHint="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索歌名、歌手，或粘贴链接"
             aria-label="搜索歌曲或粘贴链接"
           />
-          <button className="primary-btn" type="submit" disabled={loading}>
+          <button className="primary-btn request-submit-btn" type="submit" disabled={loading}>
             <Search size={15} />
             <span>{loading ? '处理中' : looksLikeUrl(query) ? '解析' : '搜索'}</span>
           </button>
           {looksLikeUrl(query) && (
             <button
               type="button"
-              className="secondary-btn"
+              className="secondary-btn request-direct-btn"
               disabled={submittingKey === 'direct-url' || !enqueueCheck.allowed}
               title={enqueueCheck.reason}
               onClick={handleDirectUrlEnqueue}
@@ -188,7 +188,9 @@ export function RequestPane({
             </button>
           )}
         </form>
+      </div>
 
+      <div className="pane-scroll request-pane-body">
         {!enqueueCheck.allowed && (
           <div className="inline-notice" role="status">
             <strong>点歌受限</strong>
@@ -208,43 +210,43 @@ export function RequestPane({
             <span>{infoMsg}</span>
           </div>
         )}
+
+        {results.length > 0 && (
+          <div className="list-surface">
+            {results.map((track) => {
+              const key = `${track.source}:${track.source_id}`
+              const alreadyInRoom = queuedKeys.has(key)
+              const busy = submittingKey === key
+
+              return (
+                <div key={key} className="list-row">
+                  <div className="row-main">
+                    <div className="row-title" title={track.title}>
+                      {track.title}
+                    </div>
+                    <div className="row-sub">
+                      {track.artist} · {sourceName(track.source)} ·{' '}
+                      <span className="tnum">{formatTime(track.duration_sec)}</span>
+                    </div>
+                  </div>
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      disabled={busy || !enqueueCheck.allowed}
+                      title={!enqueueCheck.allowed ? enqueueCheck.reason : undefined}
+                      onClick={() => handlePickTrack(track)}
+                    >
+                      <Plus size={14} />
+                      <span>{busy ? '提交中' : alreadyInRoom ? '已在队列' : '点歌'}</span>
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
       </div>
-
-      {results.length > 0 && (
-        <div className="list-surface">
-          {results.map((track) => {
-            const key = `${track.source}:${track.source_id}`
-            const alreadyInRoom = queuedKeys.has(key)
-            const busy = submittingKey === key
-
-            return (
-              <div key={key} className="list-row">
-                <div className="row-main">
-                  <div className="row-title" title={track.title}>
-                    {track.title}
-                  </div>
-                  <div className="row-sub">
-                    {track.artist} · {sourceName(track.source)} ·{' '}
-                    <span className="tnum">{formatTime(track.duration_sec)}</span>
-                  </div>
-                </div>
-                <div className="row-actions">
-                  <button
-                    type="button"
-                    className="secondary-btn"
-                    disabled={busy || !enqueueCheck.allowed}
-                    title={!enqueueCheck.allowed ? enqueueCheck.reason : undefined}
-                    onClick={() => handlePickTrack(track)}
-                  >
-                    <Plus size={14} />
-                    <span>{busy ? '提交中' : alreadyInRoom ? '已在队列' : '点歌'}</span>
-                  </button>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
     </div>
   )
 }

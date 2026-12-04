@@ -169,7 +169,7 @@ export function YouTubeRoomSection({
       </div>
 
       <div className="list-surface yt-room-surface">
-        <div className="list-row">
+        <div className="list-row list-row--stackable">
           <div className="row-main">
             <div className="row-title yt-room-summary">
               {probing
