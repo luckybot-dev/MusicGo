@@ -27,7 +27,7 @@ func artistOrUnknown(artist string) string {
 	return mdTruncate(artist, 40)
 }
 
-// BuildSearchCard 构建搜索结果卡片（最多 5 条，每条带"点歌"按钮）。
+// BuildSearchCard 构建仅搜索者可见的搜索结果卡片（最多 5 条，每条带"点歌"按钮）。
 func BuildSearchCard(roomID, query string, tracks []TrackRef) map[string]any {
 	elements := []any{}
 	for i, t := range tracks {
@@ -39,7 +39,7 @@ func BuildSearchCard(roomID, query string, tracks []TrackRef) map[string]any {
 	elements = append(elements, map[string]any{
 		"tag":       "markdown",
 		"text_size": "notation",
-		"content":   "<font color='grey'>点击对应“点歌”按钮即可加入队列</font>",
+		"content":   "<font color='grey'>搜索结果仅你可见，点击对应“点歌”按钮即可加入队列</font>",
 	})
 	return map[string]any{
 		"schema": "2.0",

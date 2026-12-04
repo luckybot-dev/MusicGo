@@ -237,69 +237,6 @@ func TestBuildControlCardIdleWithQueueAndNoCover(t *testing.T) {
 	}
 }
 
-func TestBuildControlCardEmbeddedSearch(t *testing.T) {
-	data := controlTestData(domain.StatusPlaying)
-	durations := []float64{269, 310, 225, 180, 200, 999, 1000}
-	tracks := make([]ControlTrackRef, 0, len(durations))
-	for i, duration := range durations {
-		d := duration
-		tracks = append(tracks, ControlTrackRef{
-			Source: "youtube", SourceID: fmt.Sprintf("vid_%d", i+1),
-			Title: fmt.Sprintf("晴天 %d", i+1), Artist: "周杰伦", Duration: &d,
-		})
-	}
-	data.Search = &ControlSearchState{ID: "cs_01", Query: "晴天*", Tracks: tracks}
-	card := BuildControlCard(data)
-	controlRequireValidCardV2(t, card)
-	elements := controlBodyElements(t, card)
-
-	heading := ""
-	for _, raw := range elements {
-		if m, ok := raw.(map[string]any); ok && m["tag"] == "markdown" && strings.Contains(m["content"].(string), "搜索结果") {
-			heading = m["content"].(string)
-			break
-		}
-	}
-	if !strings.Contains(heading, `晴天\*`) {
-		t.Fatalf("search query should be markdown-escaped: %s", heading)
-	}
-
-	for i := 1; i <= 5; i++ {
-		id := fmt.Sprintf("btn_search_pick_%d", i)
-		button := controlFindElement(t, elements, id)
-		if button == nil {
-			t.Fatalf("missing %s", id)
-		}
-		want := map[string]any{
-			"action": ControlActionEnqueueTrack, "room_id": "r_demo",
-			"source": "youtube", "source_id": fmt.Sprintf("vid_%d", i), "search_id": "cs_01",
-		}
-		if got := controlButtonValue(t, button); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s value = %v, want %v", id, got, want)
-		}
-		row := controlFindRow(t, elements, id)
-		columns := row["columns"].([]any)
-		if len(columns) != 2 || columns[0].(map[string]any)["weight"] != 4 || columns[1].(map[string]any)["weight"] != 1 {
-			t.Fatalf("unexpected search row for %s: %v", id, row)
-		}
-	}
-	if controlFindElementRecursive(elements, "btn_search_pick_6") != nil {
-		t.Fatal("search results must be capped at five")
-	}
-	closeButton := controlFindElement(t, elements, "btn_search_close")
-	if got := controlButtonValue(t, closeButton); !reflect.DeepEqual(got, map[string]any{
-		"action": ControlActionCloseSearch, "room_id": "r_demo", "search_id": "cs_01",
-	}) {
-		t.Fatalf("close_search value = %v", got)
-	}
-
-	data.Search = &ControlSearchState{Query: "missing id", Tracks: tracks[:1]}
-	withoutID := BuildControlCard(data)
-	if controlFindElementRecursive(controlBodyElements(t, withoutID), "btn_search_pick_1") != nil {
-		t.Fatal("search state without an id must not produce callbacks with an empty search_id")
-	}
-}
-
 func TestBuildControlCardCallbackValues(t *testing.T) {
 	card := BuildControlCard(controlTestData(domain.StatusPlaying))
 	controlRequireValidCardV2(t, card)
@@ -360,11 +297,7 @@ func TestBuildControlCardIsPureAndDeterministic(t *testing.T) {
 	data.Snapshot.Queue = []*domain.Entry{
 		{ID: "e1", Track: domain.Track{Title: "q1"}, RequestedBy: "u_alice"},
 	}
-	data.Search = &ControlSearchState{ID: "cs_pure", Query: "q", Tracks: []ControlTrackRef{
-		{Source: "fake", SourceID: "t1", Title: "q1", Artist: "a"},
-	}}
 	beforeSnapshot, _ := json.Marshal(data.Snapshot)
-	beforeSearch, _ := json.Marshal(data.Search)
 
 	first := BuildControlCard(data)
 	second := BuildControlCard(data)
@@ -372,8 +305,7 @@ func TestBuildControlCardIsPureAndDeterministic(t *testing.T) {
 		t.Fatal("same input must produce the same card")
 	}
 	afterSnapshot, _ := json.Marshal(data.Snapshot)
-	afterSearch, _ := json.Marshal(data.Search)
-	if !bytes.Equal(beforeSnapshot, afterSnapshot) || !bytes.Equal(beforeSearch, afterSearch) {
+	if !bytes.Equal(beforeSnapshot, afterSnapshot) {
 		t.Fatal("BuildControlCard must not mutate its input")
 	}
 }

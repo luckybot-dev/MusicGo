@@ -234,29 +234,12 @@ func TestLarkCommands(t *testing.T) {
 		}
 	})
 	t.Run("点歌关键词→搜索卡片", func(t *testing.T) {
-		// 只数搜索卡：syncer 的"开播自动建正在播放卡"（规范行为）与全局计数有竞态
-		countSearch := func() (int, map[string]any) {
-			e.client.mu.Lock()
-			defer e.client.mu.Unlock()
-			n, last := 0, map[string]any(nil)
-			for _, c := range e.client.cards {
-				if h, _ := c.card["header"].(map[string]any); h != nil {
-					if t, _ := h["title"].(map[string]any); t != nil {
-						if s, _ := t["content"].(string); strings.HasPrefix(s, "点歌搜索：") {
-							n++
-							last = c.card
-						}
-					}
-				}
-			}
-			return n, last
-		}
-		before, _ := countSearch()
 		e.bot.OnMessage(context.Background(), GroupMessage{SenderType: "user", EventID: "c2", ChatID: chatID, OpenID: "ou_owner_m", Text: "点歌 晚安曲"})
-		after, card := countSearch()
-		if after-before != 1 {
-			t.Fatalf("应发送一张搜索卡片: %d → %d", before, after)
+		cards := e.client.searchCardsTo(chatID, "ou_owner_m")
+		if len(cards) != 1 {
+			t.Fatalf("应发送一张仅本人可见的搜索卡片: %d", len(cards))
 		}
+		card := cards[0]
 		if card["schema"] != "2.0" {
 			t.Fatal("卡片应为 JSON 2.0")
 		}

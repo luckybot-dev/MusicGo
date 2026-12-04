@@ -88,11 +88,11 @@ func TestPickMatchesTheListShown(t *testing.T) {
 		t.Fatalf("搜了 %d 次", n)
 	}
 	sel := e.bot.validSelection("oc-one", "ou_one")
-	cards := e.client.cardsTo("oc-one")
+	cards := e.client.searchCardsTo("oc-one", "ou_one")
 	if sel == nil || len(sel.tracks) != 3 || len(cards) == 0 {
 		t.Fatalf("没有编号列表或结果卡: %+v", sel)
 	}
-	if shown := fmt.Sprint(cards[len(cards)-1].card); !strings.Contains(shown, "2. "+sel.tracks[1].Title) {
+	if shown := fmt.Sprint(cards[len(cards)-1]); !strings.Contains(shown, "2. "+sel.tracks[1].Title) {
 		t.Fatalf("显示的和记下的不是同一份: %s / %s", shown, titles(sel.tracks))
 	}
 }

@@ -32,7 +32,7 @@ type cardSync struct {
 	roomID string
 	bot    *Bot
 	cfg    Config
-	kick   chan struct{} // 房间没有变化但卡片要更新（搜索结果展开、收起）
+	kick   chan struct{} // 房间没有变化但卡片要更新（如封面下载好了）
 	quit   chan struct{}
 	done   sync.WaitGroup
 

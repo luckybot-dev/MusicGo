@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -347,7 +348,7 @@ func TestLarkContentFilterRegressions(t *testing.T) {
 	}
 }
 
-// 飞书控制卡、卡内搜索结果与关键词、回调提示及超时 @ 点击者说明的内容过滤测试。
+// 飞书控制卡、搜索结果与关键词、回调提示及超时 @ 点击者说明的内容过滤测试。
 func TestLarkContentFilter_ControlCardAndLateReply(t *testing.T) {
 	ctx := context.Background()
 	e := newLarkEnv(t, func(c *Config) { c.SearchEnabled = true })
@@ -406,7 +407,7 @@ func TestLarkContentFilter_ControlCardAndLateReply(t *testing.T) {
 		t.Fatalf("blocked form URL toast = %+v, want %q", r2.Toast, filter.BlockedMessage)
 	}
 
-	// 3. 表单正常搜索 → 剔除命中结果，控制卡内嵌搜索区只展示 2 首合规结果且编号连续
+	// 3. 表单正常搜索 → 剔除命中结果，搜索者收到的结果卡只展示 2 首合规结果且编号连续
 	r3 := e.bot.OnCardAction(ctx, CardActionInput{
 		EventID:    "ctrl-q-ok",
 		ChatID:     chatID,
@@ -415,35 +416,31 @@ func TestLarkContentFilter_ControlCardAndLateReply(t *testing.T) {
 		Value:      map[string]any{"action": ControlActionPlayForm, "room_id": e.roomID},
 		FormValue:  map[string]any{"query": "海风"},
 	})
-	if r3.Card == nil {
-		t.Fatalf("expected inline control card in reply: %+v", r3)
+	found := e.client.searchCardsTo(chatID, "ou_ctrl_owner")
+	if len(found) != 1 {
+		t.Fatalf("expected one private search card: %+v", r3)
 	}
-	r3JSON, _ := json.Marshal(r3.Card)
+	r3JSON, _ := json.Marshal(found[0])
 	if strings.Contains(string(r3JSON), "测试禁词甲") {
-		t.Fatalf("control card search results leaked blocked track: %s", string(r3JSON))
+		t.Fatalf("search card leaked blocked track: %s", string(r3JSON))
 	}
 	if !strings.Contains(string(r3JSON), "1. 海风电台") || !strings.Contains(string(r3JSON), "2. 晴天协奏曲") {
-		t.Fatalf("expected contiguous 1..2 in-card search results: %s", string(r3JSON))
+		t.Fatalf("expected contiguous 1..2 search results: %s", string(r3JSON))
 	}
 
-	// 4. 卡内残留脏搜索关键词与脏曲目（如词表更新后）→ 控制卡渲染（含刷新回调与空 @ 出卡）均预脱敏
-	e.bot.saveCardSearch(chatID, e.roomID, "bad_md_term 搜索词", []domain.Track{
+	// 4. 搜索词与曲目在发卡前逐项预脱敏（如搜索后词表才更新），转义不能绕过
+	if err := e.bot.sendSearchCard(ctx, chatID, "ou_stale", e.roomID, "bad_md_term 搜索词", []domain.Track{
 		{Source: "youtube", SourceID: "stale_bad", Title: "bad_md_term 曲名", Artist: "测试禁词甲艺人", DurationSec: &dur},
-	})
-	r4 := e.bot.OnCardAction(ctx, CardActionInput{
-		EventID: "ctrl-refresh-stale",
-		ChatID:  chatID,
-		OpenID:  "ou_ctrl_owner",
-		Value:   map[string]any{"action": ControlActionRefresh, "room_id": e.roomID},
-	})
-	r4JSON, _ := json.Marshal(r4.Card)
-	if strings.Contains(string(r4JSON), "bad_md_term") || strings.Contains(string(r4JSON), `bad\_md\_term`) || strings.Contains(string(r4JSON), "测试禁词甲") {
-		t.Fatalf("control card leaked stale blocked search query/track: %s", string(r4JSON))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r4JSON, _ := json.Marshal(e.client.searchCardsTo(chatID, "ou_stale"))
+	if strings.Contains(string(r4JSON), "bad_md_term") || strings.Contains(string(r4JSON), `bad\\_md\\_term`) || strings.Contains(string(r4JSON), "测试禁词甲") {
+		t.Fatalf("search card leaked blocked query/track: %s", string(r4JSON))
 	}
 	if !strings.Contains(string(r4JSON), filter.Placeholder) {
-		t.Fatalf("expected placeholder in sanitized control card: %s", string(r4JSON))
+		t.Fatalf("expected placeholder in sanitized search card: %s", string(r4JSON))
 	}
-	e.bot.clearCardSearch(chatID)
 
 	// 5. 表单纯数字选歌与卡内按钮点歌命中 → 固定提示，不入队
 	e.bot.saveSelection(chatID, "ou_ctrl_owner", e.roomID, "old", []domain.Track{
@@ -543,8 +540,8 @@ func TestLarkContentFilter_ControlCardSignatureSyncerAndIdleTitle(t *testing.T) 
 	// 词表含可能跨模板拼接撞词的无害占位词：
 	// - “放测甲” 会与 “正在播放 · 测甲” 跨分隔符拼接撞词
 	// - “歌测丙” 会与 “等待点歌 · 测丙” 跨分隔符拼接撞词
-	// - “果测乙” 会与 “**搜索结果：“测乙”**” 跨分隔符拼接撞词
-	chk, err := filter.NewWordlistChecker([]string{"放测甲", "歌测丙", "果测乙"}, nil, nil)
+	// - “索测乙” 会与 “点歌搜索：测乙” 跨分隔符拼接撞词
+	chk, err := filter.NewWordlistChecker([]string{"放测甲", "歌测丙", "索测乙"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -632,8 +629,12 @@ func TestLarkContentFilter_ControlCardSignatureSyncerAndIdleTitle(t *testing.T) 
 		t.Fatalf("expected inline card reply: %+v", reply)
 	}
 	replyJSON, _ := json.Marshal(reply.Card)
-	if !strings.Contains(string(replyJSON), "正在播放 · 测甲") || !strings.Contains(string(replyJSON), "测乙") || strings.Contains(string(replyJSON), filter.Placeholder) {
+	if !strings.Contains(string(replyJSON), "正在播放 · 测甲") || strings.Contains(string(replyJSON), filter.Placeholder) {
 		t.Fatalf("inline control card cross-template false positive: %s", string(replyJSON))
+	}
+	found := e.client.searchCardsTo(chatID, "ou_sig_owner")
+	if s := fmt.Sprint(found); len(found) != 1 || !strings.Contains(s, "点歌搜索：测乙") || strings.Contains(s, filter.Placeholder) {
+		t.Fatalf("search card cross-template false positive: %s", s)
 	}
 	e.bot.replyDelivered(act, reply)
 
