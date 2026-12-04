@@ -172,7 +172,7 @@ export function RoomPane({
 
       {/* Skip Vote Progress */}
       <div className="section-block">
-        <div className="field-row" style={{ justifyContent: 'space-between' }}>
+        <div className="field-row section-header-row">
           <h3 className="section-heading">切歌投票进度</h3>
           <span className="row-sub tnum">
             {snapshot.votes.count} / {snapshot.votes.threshold} 票
@@ -204,7 +204,7 @@ export function RoomPane({
         <div className="section-block">
           <h3 className="section-heading">房间邀请</h3>
           <div className="list-surface">
-            <div className="list-row">
+            <div className="list-row list-row--stackable">
               <div className="row-main">
                 <div className="row-title tnum">邀请码：{snapshot.invite_code || '未获取'}</div>
                 <div className="row-sub">房间号：{snapshot.id}</div>
@@ -239,7 +239,7 @@ export function RoomPane({
 
       {/* Members & Online Status */}
       <div className="section-block">
-        <div className="field-row" style={{ justifyContent: 'space-between' }}>
+        <div className="field-row section-header-row">
           <h3 className="section-heading">成员（在线 {snapshot.online.length} / {snapshot.members.length}）</h3>
           <span className="row-sub">我的身份：{ROLE_LABELS[actor.role]}</span>
         </div>
@@ -249,16 +249,17 @@ export function RoomPane({
             const rolePerm = canChangeMemberRole(actor, m)
             const kickPerm = canKickMember(actor, m)
             const transferPerm = canTransferOwnership(actor, m)
+            const hasActions = isOwner && (rolePerm.allowed || transferPerm.allowed || kickPerm.allowed)
 
             return (
-              <div key={m.user_id} className="list-row">
+              <div key={m.user_id} className={`list-row ${hasActions ? 'list-row--stackable' : ''}`}>
                 <div className="row-main">
-                  <div className="row-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <div className="row-title member-title-row">
                     <span
                       className={`status-dot ${isOnline ? 'status-dot--ok' : ''}`}
                       title={isOnline ? '在线' : '离线'}
                     />
-                    <span>{m.name}</span>
+                    <span className="member-name" title={m.name}>{m.name}</span>
                     {m.kind === 'agent' && <span className="role-tag">AI</span>}
                     <span className="role-tag">{ROLE_LABELS[m.role]}</span>
                   </div>
@@ -267,7 +268,7 @@ export function RoomPane({
                   </div>
                 </div>
 
-                {isOwner && (
+                {hasActions && (
                   <div className="row-actions">
                     {rolePerm.allowed && (
                       <button
@@ -330,7 +331,7 @@ export function RoomPane({
 
       {/* Room Settings (owner edits; others read-only summary) */}
       <div className="section-block">
-        <div className="field-row" style={{ justifyContent: 'space-between' }}>
+        <div className="field-row section-header-row">
           <h3 className="section-heading">房间设置</h3>
           {!isOwner && <span className="row-sub">仅房主可修改房间设置</span>}
         </div>
@@ -479,7 +480,7 @@ export function RoomPane({
 
       {/* Local Credential Management */}
       <div className="section-block">
-        <div className="field-row" style={{ justifyContent: 'space-between' }}>
+        <div className="field-row room-cred-row">
           <span className="row-sub">仅清除本机保存的访问凭据，不影响房间内其他人。</span>
           <button type="button" className="secondary-btn" onClick={onClearCredentials}>
             <LogOut size={14} />

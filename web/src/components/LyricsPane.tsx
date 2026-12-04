@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { RefreshCw, RotateCcw, Search } from 'lucide-react'
+import { RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react'
 import { MusicGoApiError } from '../lib/apiClient'
 import {
   computeWordProgress,
@@ -26,6 +26,7 @@ interface LyricsPaneProps {
   seekDisabledReason?: string
   idle: boolean
   reducedMotion: boolean
+  compact?: boolean
   onFetchLyrics: (entryId: string, signal: AbortSignal) => Promise<ServerLyricsResponse>
   onSeek: (positionSec: number) => void
 }
@@ -99,6 +100,7 @@ export function LyricsPane({
   seekDisabledReason,
   idle,
   reducedMotion,
+  compact = false,
   onFetchLyrics,
   onSeek,
 }: LyricsPaneProps) {
@@ -113,6 +115,7 @@ export function LyricsPane({
   const [nextAutoRetrySec, setNextAutoRetrySec] = useState<number | null>(null)
 
   const [userOffsetSec, setUserOffsetSec] = useState(0)
+  const [offsetOpen, setOffsetOpen] = useState(false)
   const [manualOpen, setManualOpen] = useState(false)
   const [manualQuery, setManualQuery] = useState('')
   const [manualResults, setManualResults] = useState<LrclibRecord[]>([])
@@ -130,6 +133,7 @@ export function LyricsPane({
   useEffect(() => {
     if (!trackKey) {
       setUserOffsetSec(0)
+      setOffsetOpen(false)
       setManualOpen(false)
       setManualResults([])
       setManualError(null)
@@ -140,6 +144,7 @@ export function LyricsPane({
     }
     const offsets = loadTrackMap<number>(OFFSET_STORAGE_KEY)
     setUserOffsetSec(offsets[trackKey] ?? 0)
+    setOffsetOpen(false)
     setManualOpen(false)
     setManualResults([])
     setManualError(null)
@@ -320,6 +325,19 @@ export function LyricsPane({
     })
   }, [activeIndex, parsed.mode, reducedMotion])
 
+  // Allow closing overlays / manual search via Escape
+  useEffect(() => {
+    if (!manualOpen && !offsetOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (manualOpen) setManualOpen(false)
+        if (offsetOpen) setOffsetOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [manualOpen, offsetOpen])
+
   const adjustOffset = (delta: number) => {
     const next = Math.round((userOffsetSec + delta) * 10) / 10
     setUserOffsetSec(next)
@@ -397,10 +415,11 @@ export function LyricsPane({
                 返回歌词
               </button>
             </div>
-            <form className="field-row" onSubmit={handleManualSearch}>
+            <form className="field-row lyrics-manual-form" onSubmit={handleManualSearch}>
               <input
                 className="text-input"
                 type="text"
+                enterKeyHint="search"
                 value={manualQuery}
                 onChange={(e) => setManualQuery(e.target.value)}
                 placeholder="输入歌名或歌手搜索歌词"
@@ -581,30 +600,94 @@ export function LyricsPane({
         </div>
       )}
 
-      <div className={`lyrics-tools ${idle && !manualOpen ? 'lyrics-tools--idle' : ''}`}>
-        <div className="offset-group">
-          <span>歌词偏移</span>
-          <button type="button" className="mini-btn" onClick={() => adjustOffset(-0.5)}>
-            -0.5s
-          </button>
-          <button type="button" className="mini-btn" onClick={() => adjustOffset(-0.1)}>
-            -0.1s
-          </button>
-          <span className="tnum" style={{ minWidth: '3.5rem', textAlign: 'center', color: 'var(--ink)' }}>
-            {userOffsetSec >= 0 ? `+${userOffsetSec.toFixed(1)}s` : `${userOffsetSec.toFixed(1)}s`}
-          </span>
-          <button type="button" className="mini-btn" onClick={() => adjustOffset(0.1)}>
-            +0.1s
-          </button>
-          <button type="button" className="mini-btn" onClick={() => adjustOffset(0.5)}>
-            +0.5s
-          </button>
-          {userOffsetSec !== 0 && (
-            <button type="button" className="mini-btn" onClick={resetOffset} title="重置时间偏移">
-              <RotateCcw size={12} />
+      {compact && offsetOpen && !manualOpen && (
+        <div
+          className="lyrics-offset-sheet"
+          role="dialog"
+          aria-label="歌词偏移调整"
+          data-testid="lyrics-offset-sheet"
+        >
+          <div className="lyrics-offset-sheet-head">
+            <span className="lyrics-offset-sheet-title">
+              歌词偏移{' '}
+              <span className="tnum" style={{ color: 'var(--ink)' }}>
+                {userOffsetSec >= 0 ? `+${userOffsetSec.toFixed(1)}s` : `${userOffsetSec.toFixed(1)}s`}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="关闭偏移调整"
+              onClick={() => setOffsetOpen(false)}
+            >
+              <X size={16} />
             </button>
-          )}
+          </div>
+          <div className="lyrics-offset-sheet-actions">
+            <button type="button" className="mini-btn" onClick={() => adjustOffset(-0.5)}>
+              -0.5s
+            </button>
+            <button type="button" className="mini-btn" onClick={() => adjustOffset(-0.1)}>
+              -0.1s
+            </button>
+            {userOffsetSec !== 0 && (
+              <button type="button" className="mini-btn" onClick={resetOffset} aria-label="重置时间偏移">
+                <RotateCcw size={14} />
+              </button>
+            )}
+            <button type="button" className="mini-btn" onClick={() => adjustOffset(0.1)}>
+              +0.1s
+            </button>
+            <button type="button" className="mini-btn" onClick={() => adjustOffset(0.5)}>
+              +0.5s
+            </button>
+          </div>
         </div>
+      )}
+
+      <div className={`lyrics-tools ${idle && !manualOpen && !compact ? 'lyrics-tools--idle' : ''}`}>
+        {compact ? (
+          <div className="offset-group">
+            <button
+              type="button"
+              className="mini-btn lyrics-offset-trigger"
+              aria-expanded={offsetOpen}
+              onClick={() => {
+                if (manualOpen) setManualOpen(false)
+                setOffsetOpen((v) => !v)
+              }}
+            >
+              <SlidersHorizontal size={13} />
+              <span className="tnum">
+                偏移 {userOffsetSec >= 0 ? `+${userOffsetSec.toFixed(1)}s` : `${userOffsetSec.toFixed(1)}s`}
+              </span>
+            </button>
+          </div>
+        ) : (
+          <div className="offset-group">
+            <span>歌词偏移</span>
+            <button type="button" className="mini-btn" onClick={() => adjustOffset(-0.5)}>
+              -0.5s
+            </button>
+            <button type="button" className="mini-btn" onClick={() => adjustOffset(-0.1)}>
+              -0.1s
+            </button>
+            <span className="tnum" style={{ minWidth: '3.5rem', textAlign: 'center', color: 'var(--ink)' }}>
+              {userOffsetSec >= 0 ? `+${userOffsetSec.toFixed(1)}s` : `${userOffsetSec.toFixed(1)}s`}
+            </span>
+            <button type="button" className="mini-btn" onClick={() => adjustOffset(0.1)}>
+              +0.1s
+            </button>
+            <button type="button" className="mini-btn" onClick={() => adjustOffset(0.5)}>
+              +0.5s
+            </button>
+            {userOffsetSec !== 0 && (
+              <button type="button" className="mini-btn" onClick={resetOffset} title="重置时间偏移">
+                <RotateCcw size={12} />
+              </button>
+            )}
+          </div>
+        )}
         <div className="lyrics-tools-right">
           {sourceLabel && (
             <span className="lyrics-source-note" data-testid="lyrics-source-label">
@@ -616,7 +699,14 @@ export function LyricsPane({
               恢复服务端
             </button>
           )}
-          <button type="button" className="mini-btn" onClick={() => setManualOpen((v) => !v)}>
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={() => {
+              setOffsetOpen(false)
+              setManualOpen((v) => !v)
+            }}
+          >
             {manualOpen ? '关闭搜索' : '手动搜词'}
           </button>
         </div>

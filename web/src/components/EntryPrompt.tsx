@@ -37,10 +37,11 @@ export function EntryPrompt({ initialRoomId, errorMessage, onSubmitCredentials }
         <p className="entry-desc">
           粘贴包含房间号与访问令牌的链接（例如 /rooms/r_...#token=mgt_...），读取后将自动清除地址栏凭据并只保存在本机。
         </p>
-        <form className="field-row" onSubmit={handleSubmit}>
+        <form className="field-row entry-form" onSubmit={handleSubmit}>
           <input
             className="text-input"
             type="text"
+            enterKeyHint="go"
             value={rawInput}
             onChange={(e) => setRawInput(e.target.value)}
             placeholder="粘贴房间链接或访问令牌"
