@@ -1,0 +1,12 @@
+# 将 musicgo.example.com 替换为实际域名，并先把 DNS 指到本机。
+# Caddy 会为这个 HTTPS 站点自动申请和续期证书；本文件未申请过证书。
+musicgo.example.com {
+    # Caddy 的 reverse_proxy 自动处理 WebSocket 的 Upgrade/Connection。
+    # MusicGo WebSocket 路径：/v1/rooms/{room_id}/ws
+    # Host、X-Forwarded-Proto、X-Forwarded-For 由 Caddy 按默认规则处理。
+    # 本配置假设 Caddy 直接面向客户端；若前面还有负载均衡，需配置 trusted_proxies。
+    reverse_proxy 127.0.0.1:8870
+
+    # 默认不启用访问日志：WebSocket 令牌可能出现在 URL 查询参数中。
+    # 如需访问日志，必须先配置 query 脱敏，不能原样记录 token。
+}

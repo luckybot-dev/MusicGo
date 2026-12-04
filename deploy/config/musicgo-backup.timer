@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily MusicGo online SQLite backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=musicgo-backup.service
+
+[Install]
+WantedBy=timers.target

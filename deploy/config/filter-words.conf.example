@@ -1,0 +1,17 @@
+# MusicGo 外部内容拦截词表下载配置示例
+# 使用前复制到仓库外（如 /etc/musicgo/filter-words.conf）再填写实际值，切勿提交到仓库。
+
+# 远端基础地址，使用 {commit} 与 {file} 占位
+SOURCE_BASE_URL="https://example.invalid/org/wordlist-repo/raw/{commit}/{file}"
+
+# 必须固定为 40 位提交哈希（拒绝浮动分支）
+SOURCE_COMMIT="0123456789abcdef0123456789abcdef01234567"
+
+# 词表存放目录（必须位于仓库外，与 MUSICGO_FILTER_DIR 保持一致）
+TARGET_DIR="/var/lib/musicgo/filter-words"
+
+# 管理员自行填写要拉取的文件路径，建议附加 :sha256 做完整性校验
+FILES=(
+  "lists/list_a.txt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  "lists/list_b.txt:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)

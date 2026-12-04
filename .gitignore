@@ -1,0 +1,37 @@
+# 构建产物
+/bin/
+/release/
+/server/musicgo
+/mcp/musicgo-mcp
+node_modules/
+dist/
+__pycache__/
+*.pyc
+
+# 本地数据
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+*.sqlite3.sha256
+*.log
+/plugins/
+/lyrics-cache/
+
+# 配置与密钥
+.env
+.env.*
+*.local
+
+# 内容过滤的词表和下载配置，绝不进仓库
+filter-words/
+wordlists/
+filter-words.conf
+filter-allow.txt
+*.wordlist
+*.filter.txt
+
+# 编辑器与系统
+.DS_Store
+.idea/
+.vscode/

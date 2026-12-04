@@ -1,0 +1,39 @@
+[Unit]
+Description=MusicGo server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=musicgo
+Group=musicgo
+WorkingDirectory=/opt/musicgo/current
+Environment=MUSICGO_ADDR=127.0.0.1
+Environment=MUSICGO_PORT=8870
+Environment=MUSICGO_DB=/var/lib/musicgo/musicgo.db
+Environment=MUSICGO_WEB_DIST=/opt/musicgo/current/web/dist
+EnvironmentFile=-/etc/musicgo/musicgo.env
+ExecStart=/opt/musicgo/current/bin/musicgo serve
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+KillSignal=SIGTERM
+UMask=0077
+LimitNOFILE=65536
+StateDirectory=musicgo
+StateDirectoryMode=0750
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/musicgo
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SyslogIdentifier=musicgo
+
+[Install]
+WantedBy=multi-user.target

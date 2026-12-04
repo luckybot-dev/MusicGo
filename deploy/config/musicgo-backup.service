@@ -1,0 +1,23 @@
+[Unit]
+Description=MusicGo online SQLite backup
+After=musicgo.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/opt/musicgo/scripts/backup.sh
+Environment=MUSICGO_HOME=/opt/musicgo
+Environment=MUSICGO_DATA_DIR=/var/lib/musicgo
+Environment=MUSICGO_BACKUP_DIR=/var/backups/musicgo
+Environment=MUSICGO_DB=/var/lib/musicgo/musicgo.db
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/musicgo /var/backups/musicgo
