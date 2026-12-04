@@ -105,6 +105,12 @@ func (s *Store) UpdateUserName(ctx context.Context, id, name string) error {
 	return err
 }
 
+// UpdateUserKind 更正用户身份（飞书确认发言者是真人时，把误建的 agent 改回 human）。
+func (s *Store) UpdateUserKind(ctx context.Context, id, kind string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET kind=? WHERE id=?`, kind, id)
+	return err
+}
+
 // DeleteUser 删除用户（并发建用户冲突时清理孤儿行用）。
 func (s *Store) DeleteUser(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id=?`, id)
@@ -366,6 +372,24 @@ func (s *Store) AllUserNames(ctx context.Context) (map[string]string, error) {
 			return nil, err
 		}
 		out[id] = name
+	}
+	return out, rows.Err()
+}
+
+// AllUserKinds 返回 userID→kind 全表（重启时对齐房间成员身份用）。
+func (s *Store) AllUserKinds(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, kind FROM users`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, kind string
+		if err := rows.Scan(&id, &kind); err != nil {
+			return nil, err
+		}
+		out[id] = kind
 	}
 	return out, rows.Err()
 }

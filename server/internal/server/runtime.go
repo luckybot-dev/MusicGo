@@ -76,8 +76,19 @@ func New(cfg Config, st *store.Store, clock domain.Clock, reg *source.Registry, 
 	if err != nil {
 		logger.Warn("load user names on startup", "err", err)
 	}
+	userKinds, err := st.AllUserKinds(ctx)
+	if err != nil {
+		logger.Warn("load user kinds on startup", "err", err)
+	}
 	for _, r := range rooms {
 		aligned, sanitized := rt.prepareLoadedRoom(ctx, r, userNames)
+		// 成员身份同样以 users 表为准
+		for _, m := range r.Members {
+			if k := userKinds[m.UserID]; k != "" && k != m.Kind {
+				m.Kind = k
+				aligned = true
+			}
+		}
 		if !sanitized && chk.Enabled() && rt.hasBlockedStoredEvents(ctx, r.ID) {
 			sanitized = true
 		}
@@ -618,6 +629,21 @@ func (rt *Runtime) SyncUserName(userID, name string) {
 	if rt.CheckText(context.Background(), "username", name) {
 		name = filter.Placeholder
 	}
+	rt.mutateAllRooms(func(r *domain.Room) []domain.Event {
+		return r.RenameMember(userID, name, rt.clock.Now())
+	})
+}
+
+// SyncUserKind 把更正后的用户身份同步到其所在的全部已加载房间
+// （点歌上限、投票计票、AI 标记随之改变），发 member_kind_changed 事件并持久化。
+func (rt *Runtime) SyncUserKind(userID, kind string) {
+	rt.mutateAllRooms(func(r *domain.Room) []domain.Event {
+		return r.SetMemberKind(userID, kind, rt.clock.Now())
+	})
+}
+
+// mutateAllRooms 对全部已加载房间依次执行 f。
+func (rt *Runtime) mutateAllRooms(f func(r *domain.Room) []domain.Event) {
 	rt.mu.Lock()
 	ids := make([]string, 0, len(rt.rooms))
 	for id := range rt.rooms {
@@ -626,8 +652,7 @@ func (rt *Runtime) SyncUserName(userID, name string) {
 	rt.mu.Unlock()
 	for _, id := range ids {
 		_ = rt.Mutate(id, func(r *domain.Room, _ Live) ([]domain.Event, error) {
-			evs := r.RenameMember(userID, name, rt.clock.Now())
-			return evs, nil
+			return f(r), nil
 		})
 	}
 }

@@ -157,6 +157,20 @@ export function applyWsEvent(
       break
     }
 
+    case 'member_name_changed': {
+      next.members = prev.members.map((m) =>
+        m.user_id === payload.user_id ? { ...m, name: payload.name } : m,
+      )
+      break
+    }
+
+    case 'member_kind_changed': {
+      next.members = prev.members.map((m) =>
+        m.user_id === payload.user_id ? { ...m, kind: payload.kind } : m,
+      )
+      break
+    }
+
     case 'member_role_changed': {
       next.members = prev.members.map((m) =>
         m.user_id === payload.user_id ? { ...m, role: payload.role } : m,

@@ -367,6 +367,8 @@ func (b *Bot) OnCardAction(ctx context.Context, a CardActionInput) (reply CardRe
 		return toastErr("当前群未绑定有效的点歌房间")
 	}
 
+	b.correctKind(ctx, a.ChatID, a.OpenID, false)
+
 	switch action {
 
 	case ControlActionVoteSkip:

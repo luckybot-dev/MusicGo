@@ -194,4 +194,84 @@ func TestNameMemberNameChangedEvent(t *testing.T) {
 	}
 }
 
+// 真人曾被误建成机器人：飞书说是 user 后更正身份、名字与房间成员，重启仍在；
+// 反方向（未知 sender_type）不降级真人；真正的机器人不受影响。
+func TestKindCorrectedWhenLarkSaysUser(t *testing.T) {
+	dbPath := t.TempDir() + "/kind.db"
+	e := newLarkEnvAt(t, dbPath)
+	ctx := context.Background()
+	chatID := "ock"
+	e.bindChat(chatID, "ou_ownerk")
+	memberKind := func(env *larkEnv, id string) string {
+		kind := ""
+		_ = env.rt.Read(e.roomID, func(r *domain.Room, _ server.Live) {
+			if m := r.Member(id); m != nil {
+				kind = m.Kind
+			}
+		})
+		return kind
+	}
+
+	e.bot.OnMessage(ctx, botMessage(chatID, "ou_wrong", "点歌 fake://track/k1?duration=600", "k1"))
+	e.bot.OnMessage(ctx, botMessage(chatID, "ou_realbot", "点歌 fake://track/k2?duration=600", "k2"))
+	u, _ := e.st.UserByIdentity(ctx, "feishu", "ou_wrong")
+	if u == nil || u.Kind != domain.KindAgent || memberKind(e, u.ID) != domain.KindAgent {
+		t.Fatalf("前置：应先被建成机器人：%+v", u)
+	}
+
+	e.client.mu.Lock()
+	e.client.botNames[chatID+"|ou_wrong"] = "王小明"
+	e.client.mu.Unlock()
+	e.bot.OnMessage(ctx, GroupMessage{SenderType: "user", ChatID: chatID, OpenID: "ou_wrong", Text: "点歌 fake://track/k3?duration=600", EventID: "k3"})
+	got, _ := e.st.UserByIdentity(ctx, "feishu", "ou_wrong")
+	if got == nil || got.ID != u.ID || got.Kind != domain.KindHuman || got.Name != "王小明" {
+		t.Fatalf("应更正为真人并取真名：%+v", got)
+	}
+	if k := memberKind(e, u.ID); k != domain.KindHuman {
+		t.Fatalf("房间成员身份未同步：%q", k)
+	}
+
+	// 未知类型不降级
+	e.bot.OnMessage(ctx, GroupMessage{SenderType: "", ChatID: chatID, OpenID: "ou_wrong", Text: "点歌 fake://track/k4?duration=600", EventID: "k4"})
+	if got, _ = e.st.UserByIdentity(ctx, "feishu", "ou_wrong"); got.Kind != domain.KindHuman {
+		t.Fatalf("未知 sender_type 不应把真人降级：%+v", got)
+	}
+	rb, _ := e.st.UserByIdentity(ctx, "feishu", "ou_realbot")
+	if rb == nil || rb.Kind != domain.KindAgent || memberKind(e, rb.ID) != domain.KindAgent {
+		t.Fatalf("真正的机器人不应受影响：%+v", rb)
+	}
+
+	// 卡片点击没有发言者类型：不在真人名单里不更正，在名单里才更正
+	click := func(id string) {
+		e.bot.OnCardAction(ctx, CardActionInput{EventID: id, ChatID: chatID, OpenID: "ou_realbot",
+			Value: map[string]any{"action": "refresh", "room_id": e.roomID}})
+	}
+	click("k5")
+	if rb, _ = e.st.UserByIdentity(ctx, "feishu", "ou_realbot"); rb.Kind != domain.KindAgent {
+		t.Fatalf("名单里没有的人点卡片不应变成真人：%+v", rb)
+	}
+	e.client.mu.Lock()
+	e.client.botNames[chatID+"|ou_realbot"] = "李小红"
+	e.client.mu.Unlock()
+	click("k6")
+	if rb, _ = e.st.UserByIdentity(ctx, "feishu", "ou_realbot"); rb.Kind != domain.KindHuman {
+		t.Fatalf("真人名单里的人点卡片应更正：%+v", rb)
+	}
+	if err := e.st.UpdateUserKind(ctx, rb.ID, domain.KindAgent); err != nil {
+		t.Fatal(err)
+	}
+	e.rt.SyncUserKind(rb.ID, domain.KindAgent)
+
+	// 只改 users 表（运维修数据）：重启加载时对齐到房间
+	if err := e.st.UpdateUserKind(ctx, rb.ID, domain.KindHuman); err != nil {
+		t.Fatal(err)
+	}
+	e.rt.Close()
+	e2 := newLarkEnvAt(t, dbPath)
+	defer e2.rt.Close()
+	if memberKind(e2, u.ID) != domain.KindHuman || memberKind(e2, rb.ID) != domain.KindHuman {
+		t.Fatal("重启后成员身份应以 users 表为准")
+	}
+}
+
 var _ = server.Live(nil)

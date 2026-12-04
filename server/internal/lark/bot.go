@@ -320,6 +320,9 @@ func (b *Bot) OnMessage(ctx context.Context, m GroupMessage) {
 		return
 	}
 	human := isHuman(m.SenderType)
+	if human {
+		b.correctKind(ctx, m.ChatID, m.OpenID, true)
+	}
 	if !human {
 		// 每机器人限频；超限每个窗口只提示一次，之后静默（防互相触发）
 		if ok, _ := b.botLim.Allow(m.OpenID); !ok {
@@ -719,6 +722,46 @@ func (b *Bot) resolveMember(ctx context.Context, chatID, roomID, openID string, 
 		})
 	}
 	return user
+}
+
+// kindConfirmTimeout 卡片点击时查真人名单的上限（回调须在 3 秒内应答）。
+const kindConfirmTimeout = 700 * time.Millisecond
+
+// correctKind 把误建成机器人的真人更正为 human，并同步到所在房间。
+//   - 群消息：sender_type=user 是飞书给的明确结论，trusted=true 直接更正；
+//   - 卡片点击：事件里没有发言者类型，trusted=false，须在群的真人名单里查到才更正。
+//
+// 只朝这一个方向改：未知 sender_type 也按机器人处理，不能据此把真人降级。
+func (b *Bot) correctKind(ctx context.Context, chatID, openID string, trusted bool) {
+	user, _ := b.st.UserByIdentity(ctx, "feishu", openID)
+	if user == nil || user.Kind != domain.KindAgent {
+		return
+	}
+	if !trusted {
+		// 直接问真人名单：chatMemberName 的缓存与机器人名单共用，不能当证据
+		qctx, cancel := context.WithTimeout(ctx, kindConfirmTimeout)
+		defer cancel()
+		if n, err := b.client.ChatMemberName(qctx, chatID, openID); err != nil || n == "" {
+			return
+		}
+	}
+	if err := b.st.UpdateUserKind(ctx, user.ID, domain.KindHuman); err != nil {
+		b.log.Error("correct lark user kind", "user", user.ID, "err", err)
+		return
+	}
+	b.rt.SyncUserKind(user.ID, domain.KindHuman)
+	b.log.Info("lark user kind corrected", "user", user.ID, "kind", domain.KindHuman)
+	if !strings.HasPrefix(user.Name, "飞书机器人") {
+		return
+	}
+	// 换成真人兜底名，resolveMember 随后取真名；查机器人名单失败留下的冷却也作废
+	b.botNameMu.Lock()
+	delete(b.botNameFail, chatID+"|"+openID)
+	b.botNameMu.Unlock()
+	name := "feishu_" + openIDSuffix(openID)
+	if err := b.st.UpdateUserName(ctx, user.ID, name); err == nil {
+		b.rt.SyncUserName(user.ID, name)
+	}
 }
 
 // botNameCooldown 失败后的冷却（没权限/群列表拉不到时不要每条消息都打接口）。
