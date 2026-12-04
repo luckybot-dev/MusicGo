@@ -476,6 +476,16 @@ func TestSDKSendEphemeralCardShape(t *testing.T) {
 	if _, ok := got["card"].(map[string]any); !ok {
 		t.Fatalf("card 应为 JSON 对象: %T", got["card"])
 	}
+	// 同一链接既能按钮打开，也能从代码块复制（独占一行，不带多余字符）
+	raw, _ := json.Marshal(got["card"])
+	for _, want := range []string{
+		`"default_url":"https://x/rooms/r#token=mgt_1"`,
+		"```\\nhttps://x/rooms/r#token=mgt_1\\n```",
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("大屏卡片缺少 %s: %s", want, raw)
+		}
+	}
 	// 业务错误码 → 错误
 	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {

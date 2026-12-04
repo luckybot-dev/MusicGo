@@ -1709,7 +1709,8 @@ func (b *Bot) cmdScreen(ctx context.Context, m GroupMessage, roomID string) {
 	}
 }
 
-// buildScreenCard 构建仅本人可见的大屏链接卡片（JSON 2.0）。链接只放在按钮 URL 里。
+// buildScreenCard 构建仅本人可见的大屏链接卡片（JSON 2.0）：按钮直接打开，代码块供复制。
+// 飞书按钮没有「复制到剪贴板」行为（只有 open_url / callback），所以借用代码块自带的复制。
 func buildScreenCard(roomName, link string) map[string]any {
 	return map[string]any{
 		"schema": "2.0",
@@ -1732,6 +1733,11 @@ func buildScreenCard(roomName, link string) map[string]any {
 					"type":        "open_url",
 					"default_url": link,
 				}},
+			},
+			map[string]any{
+				"tag":        "markdown",
+				"element_id": "md_copy_screen_url",
+				"content":    "**复制链接**，到别的浏览器或设备打开：\n```\n" + link + "\n```",
 			},
 		}},
 	}
