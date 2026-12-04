@@ -546,7 +546,7 @@ export function App() {
     const myMember = snapshot?.members.find((m) => m.user_id === me?.id)
     return {
       userId: me?.id ?? '',
-      kind: me?.kind ?? 'human',
+      kind: myMember?.kind ?? me?.kind ?? 'human',
       role: myMember?.role ?? 'member',
     }
   }, [snapshot?.members, me])

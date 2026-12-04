@@ -105,10 +105,18 @@ func (s *Store) UpdateUserName(ctx context.Context, id, name string) error {
 	return err
 }
 
-// UpdateUserKind 更正用户身份（飞书确认发言者是真人时，把误建的 agent 改回 human）。
-func (s *Store) UpdateUserKind(ctx context.Context, id, kind string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE users SET kind=? WHERE id=?`, kind, id)
-	return err
+// CorrectToHuman 把误建成 agent 的用户更正为 human；name 非空时一并改名（同一条语句，不会只改一半）。
+// 持有过令牌的 agent 是管理员特意创建的 AI 账号（真人可用绑定码把飞书身份挂上去），不更正。
+// 返回是否真的改了。
+func (s *Store) CorrectToHuman(ctx context.Context, id, name string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE users SET kind=?, name=CASE WHEN ?='' THEN name ELSE ? END
+		WHERE id=? AND kind=? AND NOT EXISTS (SELECT 1 FROM tokens WHERE tokens.user_id=users.id)`,
+		domain.KindHuman, name, name, id, domain.KindAgent)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // DeleteUser 删除用户（并发建用户冲突时清理孤儿行用）。
