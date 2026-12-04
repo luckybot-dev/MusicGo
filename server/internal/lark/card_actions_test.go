@@ -2,6 +2,7 @@ package lark
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -76,7 +77,7 @@ func TestControlCardUnboundGuideCard(t *testing.T) {
 	}
 }
 
-// 表单点歌：链接直接入队；关键词出内嵌搜索；候选按钮入队并清搜索区。
+// 表单点歌：链接直接入队；关键词的结果只发给搜索者，不进共享卡；候选按钮入队。
 func TestControlCardFormPlay(t *testing.T) {
 	e := newFastNotifyEnv(t)
 	chatID := "oc-form"
@@ -93,41 +94,36 @@ func TestControlCardFormPlay(t *testing.T) {
 		t.Fatalf("链接表单点歌: %+v", r1.Toast)
 	}
 
-	// 关键词 → 内嵌搜索卡 + 搜索态保存
-	r2 := e.bot.OnCardAction(context.Background(), CardActionInput{
-		EventID: "f2", ChatID: chatID, OpenID: "ou_form_user",
-		ActionName: "btn_form_play", FormValue: map[string]any{"query": "晚安曲"},
-	})
-	if r2.Toast.Type != "info" || !strings.Contains(r2.Toast.Content, "找到") {
-		t.Fatalf("关键词表单应返回搜索: %+v", r2.Toast)
+	// 两个人先后搜索：各收各的结果，共享卡上什么都不出现
+	for i, q := range []string{"晚安曲", "海风"} {
+		who := fmt.Sprintf("ou_form_user%d", i)
+		r2 := e.bot.OnCardAction(context.Background(), CardActionInput{
+			EventID: "f2" + who, ChatID: chatID, OpenID: who,
+			ActionName: "btn_form_play", FormValue: map[string]any{"query": q},
+		})
+		if r2.Toast.Type != "info" || !strings.Contains(r2.Toast.Content, "仅你可见") {
+			t.Fatalf("关键词表单应提示结果仅本人可见: %+v", r2.Toast)
+		}
+		if shared := fmt.Sprint(r2.Card); r2.Card == nil || strings.Contains(shared, q) {
+			t.Fatalf("搜索结果不应进共享卡: %s", shared)
+		}
 	}
-	cs := e.bot.activeCardSearch(chatID)
-	if cs == nil || len(cs.Tracks) == 0 {
-		t.Fatal("搜索态应保存（120s TTL）")
+	for i, q := range []string{"晚安曲", "海风"} {
+		cards := e.client.searchCardsTo(chatID, fmt.Sprintf("ou_form_user%d", i))
+		if len(cards) != 1 || !strings.Contains(fmt.Sprint(cards[0]), q) {
+			t.Fatalf("每人应恰好收到自己的结果 %s: %v", q, cards)
+		}
 	}
 
-	// 候选按钮（带 search_id）入队成功并清空搜索区
-	t0 := cs.Tracks[0]
+	// 候选按钮入队，只给提示、不把搜索卡换掉
+	t0 := e.bot.validSelection(chatID, "ou_form_user0").tracks[0]
 	r3 := e.bot.OnCardAction(context.Background(), CardActionInput{
-		EventID: "f3", ChatID: chatID, OpenID: "ou_form_user",
+		EventID: "f3", ChatID: chatID, OpenID: "ou_form_user0",
 		Value: map[string]any{"action": "enqueue_track", "room_id": roomID,
-			"source": t0.Source, "source_id": t0.SourceID, "search_id": cs.ID},
+			"source": t0.Source, "source_id": t0.SourceID},
 	})
-	if r3.Toast.Type != "success" {
-		t.Fatalf("候选点歌: %+v", r3.Toast)
-	}
-	if e.bot.activeCardSearch(chatID) != nil {
-		t.Fatal("候选点歌后搜索态应清空")
-	}
-
-	// 过期/伪造 search_id 被拒并刷新
-	r4 := e.bot.OnCardAction(context.Background(), CardActionInput{
-		EventID: "f4", ChatID: chatID, OpenID: "ou_form_user",
-		Value: map[string]any{"action": "enqueue_track", "room_id": roomID,
-			"source": "fake", "source_id": "x", "search_id": "cs_forged"},
-	})
-	if r4.Toast.Type != "warning" || !strings.Contains(r4.Toast.Content, "过期") {
-		t.Fatalf("伪造 search_id 应被拒: %+v", r4.Toast)
+	if r3.Toast.Type != "success" || r3.Card != nil {
+		t.Fatalf("候选点歌: %+v", r3)
 	}
 
 	// 空表单提交

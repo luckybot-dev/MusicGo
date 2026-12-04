@@ -15,50 +15,12 @@ import (
 	"github.com/luckybot-dev/MusicGo/server/internal/store"
 )
 
-// 控制卡接线：真人空 @ 出卡、回调路由、卡内搜索态。
+// 控制卡接线：真人空 @ 出卡、回调路由。
 // 渲染是纯函数（control_card.go 的 BuildControlCard）；本文件负责：
 //   - 真人空 @ /「正在播放」→ 发控制卡并记为活跃卡；未绑定群发引导卡
-//   - 卡片回调路由
-//   - 卡内搜索态（120s TTL）与回调后 Syncer 签名同步（防重复 PATCH）
-
-// cardSearch 是控制卡内嵌的搜索结果态（TTL 120s，按群）。
-type cardSearch struct {
-	ID       string
-	RoomID   string
-	Query    string
-	Tracks   []domain.Track
-	ExpireAt time.Time
-}
-
-func (b *Bot) activeCardSearch(chatID string) *cardSearch {
-	b.selMu.Lock()
-	defer b.selMu.Unlock()
-	cs := b.cardSearches[chatID]
-	if cs == nil || b.clock.Now().After(cs.ExpireAt) {
-		return nil
-	}
-	return cs
-}
-
-func (b *Bot) saveCardSearch(chatID, roomID, query string, tracks []domain.Track) *cardSearch {
-	cs := &cardSearch{
-		ID:       domain.NewID("cs_"),
-		RoomID:   roomID,
-		Query:    query,
-		Tracks:   tracks,
-		ExpireAt: b.clock.Now().Add(120 * time.Second),
-	}
-	b.selMu.Lock()
-	b.cardSearches[chatID] = cs
-	b.selMu.Unlock()
-	return cs
-}
-
-func (b *Bot) clearCardSearch(chatID string) {
-	b.selMu.Lock()
-	delete(b.cardSearches, chatID)
-	b.selMu.Unlock()
-}
+//   - 卡片回调路由，以及回调后 Syncer 签名同步（防重复 PATCH）
+//
+// 控制卡全群共享，不放个人内容：搜索结果另发仅搜索者可见的卡片（sendSearchCard）。
 
 // ===== 真人空 @ /「正在播放」：发控制卡 =====
 
@@ -135,7 +97,7 @@ func buildUnboundCard() map[string]any {
 	}
 }
 
-// buildControlCardFor 供 Syncer 按群渲染（带该群活跃搜索态），返回卡与内容签名。
+// buildControlCardFor 供 Syncer 按群渲染，返回卡与内容签名。
 func (b *Bot) buildControlCardFor(ctx context.Context, chatID, roomID string) (map[string]any, string, error) {
 	reply := b.buildControlReply(ctx, chatID, roomID)
 	if reply.Card == nil {
@@ -144,7 +106,7 @@ func (b *Bot) buildControlCardFor(ctx context.Context, chatID, roomID string) (m
 	return reply.Card, reply.sig, nil
 }
 
-// buildControlReply 构建当前房间的控制卡（封面 + 活跃搜索区）。
+// buildControlReply 构建当前房间的控制卡。
 func (b *Bot) buildControlReply(ctx context.Context, chatID, roomID string) CardReply {
 	var snap *server.Snapshot
 	err := b.rt.Read(roomID, func(r *domain.Room, live server.Live) {
@@ -166,21 +128,9 @@ func (b *Bot) buildControlReply(ctx context.Context, chatID, roomID string) Card
 			}()
 		}
 	}
-	var search *ControlSearchState
-	if cs := b.activeCardSearch(chatID); cs != nil && cs.RoomID == roomID {
-		refs := make([]ControlTrackRef, 0, len(cs.Tracks))
-		for _, t := range cs.Tracks {
-			refs = append(refs, ControlTrackRef{
-				Source: t.Source, Label: b.safeExternal(ctx, b.reg.Label(t.Source)), SourceID: t.SourceID,
-				Title: b.safeExternal(ctx, t.Title), Artist: b.safeExternal(ctx, t.Artist), Duration: t.DurationSec,
-			})
-		}
-		search = &ControlSearchState{ID: cs.ID, Query: b.safeExternal(ctx, cs.Query), Tracks: refs}
-	}
 	data := ControlCardData{
 		Snapshot:       sanitizeSnapshotForLark(ctx, b.checker(), *snap),
 		ImgKey:         imgKey,
-		Search:         search,
 		Now:            b.clock.Now(),
 		SearchDisabled: !b.cfg.SearchEnabled,
 	}
@@ -354,7 +304,6 @@ func (b *Bot) OnCardAction(ctx context.Context, a CardActionInput) (reply CardRe
 	entryID, _ := a.Value["entry_id"].(string)
 	srcName, _ := a.Value["source"].(string)
 	sourceID, _ := a.Value["source_id"].(string)
-	searchID, _ := a.Value["search_id"].(string)
 
 	bound, _ := b.st.GetLarkChat(ctx, a.ChatID)
 	if bound == nil {
@@ -460,12 +409,6 @@ func (b *Bot) OnCardAction(ctx context.Context, a CardActionInput) (reply CardRe
 		if !ok {
 			return toastErr("音源不存在")
 		}
-		// 内嵌搜索的候选：search_id 仍有效才接受（过期让用户重搜）
-		if searchID != "" {
-			if cs := b.activeCardSearch(a.ChatID); cs == nil || cs.ID != searchID {
-				return b.refreshReply(ctx, a, roomID, "搜索结果已过期，请重新搜索", "warning")
-			}
-		}
 		track, err := src.ResolveID(ctx, sourceID)
 		if err != nil {
 			if domainErrCode(err) == filter.CodeContentBlocked {
@@ -480,13 +423,8 @@ func (b *Bot) OnCardAction(ctx context.Context, a CardActionInput) (reply CardRe
 			return cardEnqueueToast(err, b.safeExternal(ctx, track.Title))
 		}
 		b.notifier.Ensure(roomID)
-		if searchID == "" {
-			// 点的是单独的搜索结果卡：只给提示，留着其余结果给大家点。
-			return toastSuccess("已加入「" + ptTruncate(b.safeExternal(ctx, track.Title), 30) + "」")
-		}
-		b.clearCardSearch(a.ChatID)
-		b.syncer.Kick(roomID)
-		return b.refreshReply(ctx, a, roomID, "已加入「"+ptTruncate(b.safeExternal(ctx, track.Title), 30)+"」", "success")
+		// 只给提示、不换卡片：搜索结果留着，还能接着点。
+		return toastSuccess("已加入「" + ptTruncate(b.safeExternal(ctx, track.Title), 30) + "」")
 
 	case ControlActionPlayForm:
 		query := strings.TrimSpace(stringFormValue(a.FormValue, "query"))
@@ -536,7 +474,7 @@ func (b *Bot) OnCardAction(ctx context.Context, a CardActionInput) (reply CardRe
 		if !b.cfg.SearchEnabled {
 			return toastWarn("群里没有开启搜索，请直接发歌曲链接，或用大屏搜索")
 		}
-		// 搜索（限流 + 音源回落），结果内嵌到卡片区
+		// 搜索（限流 + 音源回落），结果发给搜索者本人
 		if ok, retry := b.lim.Allow(user.ID); !ok {
 			return toastWarn(fmt.Sprintf("搜索太频繁，请 %d 秒后再试", retry))
 		}
@@ -551,15 +489,12 @@ func (b *Bot) OnCardAction(ctx context.Context, a CardActionInput) (reply CardRe
 		if len(tracks) == 0 {
 			return toastWarn("未找到相关曲目，换个关键词试试")
 		}
-		b.saveCardSearch(a.ChatID, roomID, query, tracks)
-		b.syncer.Kick(roomID)
+		b.saveSelection(a.ChatID, a.OpenID, roomID, query, tracks)
+		if err := b.sendSearchCard(ctx, a.ChatID, a.OpenID, roomID, query, tracks); err != nil {
+			return toastErr("搜索结果发送失败，请稍后再试")
+		}
 		return b.refreshReply(ctx, a, roomID,
-			fmt.Sprintf("找到 %d 首，点击曲名右侧的「点歌」加入队列", len(tracks)), "info")
-
-	case ControlActionCloseSearch:
-		b.clearCardSearch(a.ChatID)
-		b.syncer.Kick(roomID)
-		return b.refreshReply(ctx, a, roomID, "已收起搜索结果", "info")
+			fmt.Sprintf("找到 %d 首，结果已发到群里（仅你可见）", len(tracks)), "info")
 
 	case ControlActionRetractMine:
 		user := b.resolveMember(ctx, a.ChatID, roomID, a.OpenID, true, true)
@@ -580,7 +515,7 @@ func (b *Bot) OnCardAction(ctx context.Context, a CardActionInput) (reply CardRe
 		b.notifier.Ensure(roomID)
 		return b.refreshReply(ctx, a, roomID, "已撤回《"+ptTruncate(safeTitle, 30)+"》", "success")
 
-	case ControlActionRefresh:
+	case ControlActionRefresh, ControlActionCloseSearch:
 		return b.refreshReply(ctx, a, roomID, "已刷新", "info")
 
 	case ControlActionOpenScreen:

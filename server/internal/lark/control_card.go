@@ -13,7 +13,7 @@ import (
 const (
 	ControlActionPlayForm     = "play_form"
 	ControlActionEnqueueTrack = "enqueue_track"
-	ControlActionCloseSearch  = "close_search"
+	ControlActionCloseSearch  = "close_search" // 只剩旧卡片上还有
 	ControlActionSkip         = "skip"
 	ControlActionVoteSkip     = "vote_skip"
 	ControlActionPause        = "pause"
@@ -33,30 +33,11 @@ type ControlOperator struct {
 	Actor  domain.Actor
 }
 
-// ControlTrackRef is one embedded search result.
-type ControlTrackRef struct {
-	Label    string // 音源的显示名
-	Source   string
-	SourceID string
-	Title    string
-	Artist   string
-	Duration *float64
-}
-
-// ControlSearchState is an already-validated, unexpired search snapshot.
-// TTL and cache ownership stay outside this pure renderer.
-type ControlSearchState struct {
-	ID     string
-	Query  string
-	Tracks []ControlTrackRef
-}
-
 // ControlCardData is the complete input to BuildControlCard.
 type ControlCardData struct {
 	Snapshot server.Snapshot
 	Operator ControlOperator
 	ImgKey   string // Empty omits the cover column.
-	Search   *ControlSearchState
 	Now      time.Time
 	// SearchDisabled：群内关键词搜索关闭时为 true——输入框只收链接
 	//（占位文字变化），不出现搜索引导文案。默认 false（开启）。
@@ -105,11 +86,6 @@ func BuildControlCard(d ControlCardData) map[string]any {
 		map[string]any{"tag": "hr"},
 		controlPlayForm(snap.ID, d.SearchDisabled),
 	)
-
-	if search := controlActiveSearch(d.Search); search != nil {
-		elements = append(elements, map[string]any{"tag": "hr"})
-		elements = append(elements, controlSearchElements(snap.ID, search)...)
-	}
 
 	elements = append(elements, map[string]any{"tag": "hr"})
 	if hasPlayback {
@@ -323,62 +299,6 @@ func controlPlayForm(roomID string, searchDisabled bool) map[string]any {
 	}
 }
 
-func controlActiveSearch(search *ControlSearchState) *ControlSearchState {
-	if search == nil || strings.TrimSpace(search.ID) == "" || len(search.Tracks) == 0 {
-		return nil
-	}
-	return search
-}
-
-func controlSearchElements(roomID string, search *ControlSearchState) []any {
-	heading := "**搜索结果**（点击右侧点歌）"
-	if strings.TrimSpace(search.Query) != "" {
-		heading = fmt.Sprintf("**搜索结果：“%s”**（点击右侧点歌）", controlMarkdownText(search.Query, 30))
-	}
-	elements := []any{map[string]any{"tag": "markdown", "content": heading}}
-	for i, track := range search.Tracks {
-		if i >= 5 {
-			break
-		}
-		duration := controlFormatSecondsPtr(track.Duration)
-		if track.Duration == nil {
-			duration = "时长未知"
-		}
-		left := map[string]any{
-			"tag": "markdown",
-			"content": fmt.Sprintf("**%d. %s**\n%s · %s · %s", i+1,
-				controlMarkdownText(track.Title, 60),
-				controlArtist(track.Artist),
-				duration,
-				controlMarkdownText(track.Label, 20)),
-		}
-		pick := controlButton(fmt.Sprintf("btn_search_pick_%d", i+1), "点歌", "default", map[string]any{
-			"action":    ControlActionEnqueueTrack,
-			"room_id":   roomID,
-			"source":    track.Source,
-			"source_id": track.SourceID,
-			"search_id": search.ID,
-		})
-		elements = append(elements, map[string]any{
-			"tag":                "column_set",
-			"flex_mode":          "none",
-			"horizontal_spacing": "small",
-			"columns": []any{
-				controlWeightedColumn(4, left),
-				controlButtonColumn(pick),
-			},
-		})
-	}
-	close := controlButton("btn_search_close", "收起搜索结果", "text", map[string]any{
-		"action":    ControlActionCloseSearch,
-		"room_id":   roomID,
-		"search_id": search.ID,
-	})
-	delete(close, "width") // Standalone text button; only column buttons use width=fill.
-	elements = append(elements, close)
-	return elements
-}
-
 func controlUpperButtons(status string, snap server.Snapshot, entryID string) map[string]any {
 	pauseAction, pauseText := ControlActionPause, "暂停"
 	if status == domain.StatusPaused {
@@ -514,11 +434,4 @@ func controlFormatSeconds(sec float64) string {
 	}
 	total := int64(sec)
 	return fmt.Sprintf("%02d:%02d", total/60, total%60)
-}
-
-func controlFormatSecondsPtr(sec *float64) string {
-	if sec == nil {
-		return "时长未知"
-	}
-	return controlFormatSeconds(*sec)
 }

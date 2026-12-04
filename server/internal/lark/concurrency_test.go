@@ -180,8 +180,8 @@ func waitPatch(e *larkEnv, msgID, text string, d time.Duration) bool {
 	return false
 }
 
-// 搜索比应答时限慢：先答“正在处理”，搜完后结果出现在活跃卡片上。
-func TestLateSearchShowsOnCard(t *testing.T) {
+// 搜索比应答时限慢：先答“正在处理”，搜完后结果仍只发给本人，不在群里 @ 人。
+func TestLateSearchIsPrivate(t *testing.T) {
 	e := newFastNotifyEnv(t)
 	msgID := activeCard(t, e, "oc-late-search", "ou_owner_ls")
 	e.reg.Register(&slowSearchSrc{inner: fakesrc.New(), delay: 2200 * time.Millisecond})
@@ -190,8 +190,16 @@ func TestLateSearchShowsOnCard(t *testing.T) {
 	if body := clickForm(t, runner, "ls-1", "oc-late-search", "ou_ls", msgID, "晚安曲"); !strings.Contains(body, "正在处理") {
 		t.Fatalf("应先答正在处理: %s", body)
 	}
-	if !waitPatch(e, msgID, "晚安曲", 5*time.Second) {
-		t.Fatal("搜索结果没有出现在卡片上")
+	for end := time.Now().Add(5 * time.Second); len(e.client.searchCardsTo("oc-late-search", "ou_ls")) == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("搜索者没有收到结果")
+		}
+	}
+	if waitPatch(e, msgID, "晚安曲", 300*time.Millisecond) {
+		t.Fatal("搜索结果出现在共享卡上")
+	}
+	if mt := e.client.textsMentionTo("oc-late-search", "ou_ls"); len(mt) != 0 {
+		t.Fatalf("不应在群里 @ 搜索者: %+v", mt)
 	}
 }
 
@@ -241,25 +249,43 @@ func TestQuickReplyIsNeverLost(t *testing.T) {
 	}
 }
 
-// 收起搜索结果只改卡片、不改房间：随应答更新被点的卡；点的是旧卡时，活跃卡片也要更新。
-func TestCloseSearchUpdatesActiveCard(t *testing.T) {
+// 旧卡片上的「收起搜索结果」：换成没有搜索区的新控制卡。
+func TestOldCloseSearchButtonRefreshes(t *testing.T) {
 	e := newFastNotifyEnv(t)
 	msgID := activeCard(t, e, "oc-close", "ou_owner_c")
-	d := 60.0
-	e.bot.saveCardSearch("oc-close", e.roomID, "某关键词", []domain.Track{{Source: "fake", SourceID: "a", Title: "某歌", DurationSec: &d}})
-	e.bot.syncer.Kick(e.roomID)
-	if !waitPatch(e, msgID, "某关键词", 3*time.Second) {
-		t.Fatal("展开没有更新卡片")
+	a := ctlInput("close-1", "oc-close", "ou_c", ControlActionCloseSearch, e.roomID, nil)
+	a.MessageID = msgID
+	if reply := e.bot.OnCardAction(context.Background(), a); reply.Card == nil || reply.Toast.Type != "info" {
+		t.Fatalf("应刷新卡片: %+v", reply)
 	}
-	n := e.client.patchCount()
-	e.bot.OnCardAction(context.Background(), ctlInput("close-1", "oc-close", "ou_c", ControlActionCloseSearch, e.roomID, nil))
-	for end := time.Now().Add(3 * time.Second); e.client.patchCount() == n && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+}
+
+// 搜索结果发不出去要告诉搜索者；瞬时失败自动重试。
+func TestSearchCardSendFailure(t *testing.T) {
+	e := newFastNotifyEnv(t)
+	e.bindChat("oc-sf", "ou_owner_sf")
+	e.client.mu.Lock()
+	e.client.dmErr = errFakeNet
+	e.client.mu.Unlock()
+	submit := func(id string) CardReply {
+		return e.bot.OnCardAction(context.Background(), CardActionInput{EventID: id, ChatID: "oc-sf", OpenID: "ou_sf",
+			ActionName: "btn_form_play", FormValue: map[string]any{"query": "晚安曲"}})
+	}
+	if r := submit("sf-1"); r.Toast.Type != "error" || !strings.Contains(r.Toast.Content, "发送失败") {
+		t.Fatalf("应提示发送失败: %+v", r.Toast)
+	}
+	e.bot.OnMessage(context.Background(), GroupMessage{SenderType: "user", EventID: "sf-2", ChatID: "oc-sf", OpenID: "ou_sf", Text: "点歌 晚安曲"})
+	if _, ok := e.waitChatText("oc-sf", "搜索卡片发送失败", time.Second); !ok {
+		t.Fatal("文字点歌没有收到说明")
 	}
 	e.client.mu.Lock()
-	last := fmt.Sprint(e.client.patches[len(e.client.patches)-1].card)
+	e.client.dmErr, e.client.dmFail = nil, 1
 	e.client.mu.Unlock()
-	if e.client.patchCount() == n || strings.Contains(last, "某关键词") {
-		t.Fatal("收起没有更新卡片")
+	submit("sf-3")
+	for end := time.Now().Add(5 * time.Second); len(e.client.searchCardsTo("oc-sf", "ou_sf")) == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("瞬时失败后没有重试送达")
+		}
 	}
 }
 
@@ -310,18 +336,14 @@ func TestStaleReplyIsRepaired(t *testing.T) {
 	}
 }
 
-// 单独的搜索结果卡点歌后保持原样，其余结果还能点，也不收起别人的卡内搜索。
+// 搜索结果卡点歌后保持原样，其余结果还能点。
 func TestPickFromSearchCardKeepsIt(t *testing.T) {
 	e := newFastNotifyEnv(t)
 	e.bindChat("oc-pick", "ou_owner_pk")
-	e.bot.saveCardSearch("oc-pick", e.roomID, "别人的搜索", []domain.Track{{Source: "fake", SourceID: "x", Title: "x"}})
 	reply := e.bot.OnCardAction(context.Background(), ctlInput("pk-1", "oc-pick", "ou_pk", ControlActionEnqueueTrack, e.roomID,
 		map[string]any{"source": "fake", "source_id": "picked"}))
 	if reply.Toast.Type != "success" || reply.Card != nil {
 		t.Fatalf("应只有成功提示: %+v", reply)
-	}
-	if e.bot.activeCardSearch("oc-pick") == nil {
-		t.Fatal("别人的卡内搜索被收起了")
 	}
 }
 

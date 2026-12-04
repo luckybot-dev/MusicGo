@@ -77,8 +77,11 @@ func Test035EnabledKeepsBehavior(t *testing.T) {
 	chatID := "oc-on"
 	e.bindChat(chatID, "ou_owner035on")
 	e.bot.OnMessage(context.Background(), GroupMessage{SenderType: "user", ChatID: chatID, OpenID: "ou_h2", EventID: "on1", Text: "点歌 晚安曲"})
-	if len(e.client.cardsTo(chatID)) == 0 {
+	if len(e.client.searchCardsTo(chatID, "ou_h2")) != 1 {
 		t.Fatal("开启时真人关键词应出搜索卡")
+	}
+	if n := len(e.client.cardsTo(chatID)); n != 0 {
+		t.Fatalf("搜索结果不应发给全群: %d", n)
 	}
 }
 

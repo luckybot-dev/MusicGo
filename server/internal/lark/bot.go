@@ -84,9 +84,8 @@ type Bot struct {
 	coverMu       sync.Mutex
 	coverInflight map[string]struct{} // 封面预取 in-flight 合并（同 URL 只取一次）
 
-	selMu        sync.Mutex
-	selections   map[selKey]*selection  // 关键词编号列表（5 分钟有效，仅发起者可选）
-	cardSearches map[string]*cardSearch // 控制卡内嵌搜索态（按群，120s TTL）
+	selMu      sync.Mutex
+	selections map[selKey]*selection // 关键词编号列表（5 分钟有效，仅发起者可选）
 
 	hintMu  sync.Mutex
 	usageAt map[string]time.Time // 机器人无效内容：每个机器人用法提示的最小间隔
@@ -115,7 +114,6 @@ func NewBot(cfg Config, st *store.Store, rt *server.Runtime, reg *source.Registr
 		botLim:        newUserLimiter(cfg.BotPerMinute),
 		coverInflight: map[string]struct{}{},
 		selections:    map[selKey]*selection{},
-		cardSearches:  map[string]*cardSearch{},
 		usageAt:       map[string]time.Time{},
 		rateAt:        map[string]time.Time{},
 		botNames:      map[string]string{},
@@ -916,14 +914,7 @@ func (b *Bot) cmdPlay(ctx context.Context, m GroupMessage, roomID, rest string) 
 		b.logCmd(m, "点歌", domainErrCode(err))
 		return
 	}
-	tracks := make([]TrackRef, 0, len(found))
-	for _, t := range found {
-		tracks = append(tracks, TrackRef{
-			Source: t.Source, Label: b.safeExternal(ctx, b.reg.Label(t.Source)), SourceID: t.SourceID,
-			Title: b.safeExternal(ctx, t.Title), Artist: b.safeExternal(ctx, t.Artist), Duration: t.DurationSec,
-		})
-	}
-	if len(tracks) == 0 {
+	if len(found) == 0 {
 		safeQ := ptTruncate(b.safeExternal(ctx, rest), 30)
 		if human {
 			b.reply(ctx, m.ChatID, fmt.Sprintf("关键词“%s”未找到可内嵌播放的曲目，请更换关键词或直接发送歌曲链接。", safeQ))
@@ -939,10 +930,8 @@ func (b *Bot) cmdPlay(ctx context.Context, m GroupMessage, roomID, rest string) 
 	b.saveSelection(m.ChatID, m.OpenID, roomID, rest, found)
 
 	if human {
-		// 真人：搜索结果卡片
-		card := BuildSearchCard(roomID, b.safeExternal(ctx, rest), tracks)
-		if _, err := b.client.SendCard(ctx, m.ChatID, card); err != nil {
-			b.log.Error("send search card", "chat", chatIDSafe(m.ChatID), "err", err)
+		// 真人：仅本人可见的搜索结果卡片
+		if err := b.sendSearchCard(ctx, m.ChatID, m.OpenID, roomID, rest, found); err != nil {
 			b.reply(ctx, m.ChatID, "搜索卡片发送失败，请稍后再试。")
 		}
 	} else {
@@ -950,15 +939,40 @@ func (b *Bot) cmdPlay(ctx context.Context, m GroupMessage, roomID, rest string) 
 		lines := []string{botOK("search",
 			"关键词："+ptTruncate(b.safeExternal(ctx, rest), 30),
 			fmt.Sprintf("有效：%d 分钟（仅发起者有效）", int(b.cfg.SelectionTTL.Minutes())))}
-		for i, t := range tracks {
+		for i, t := range found {
 			lines = append(lines, fmt.Sprintf("%d. %s — %s | %s | %s",
 				i+1, ptTruncate(b.safeExternal(ctx, t.Title), 40), ptArtistOrUnknown(b.safeExternal(ctx, t.Artist)),
-				fmtDuration(t.Duration), ptTruncate(b.safeExternal(ctx, t.Label), 20)))
+				fmtDuration(t.DurationSec), ptTruncate(b.safeExternal(ctx, b.reg.Label(t.Source)), 20)))
 		}
-		lines = append(lines, fmt.Sprintf("下一步：发送「选 1」到「选 %d」", len(tracks)))
+		lines = append(lines, fmt.Sprintf("下一步：发送「选 1」到「选 %d」", len(found)))
 		b.replyBot(ctx, m, strings.Join(lines, "\n"))
 	}
 	b.logCmd(m, "点歌", "search-ok")
+}
+
+// sendSearchCard 把搜索结果发成仅搜索者可见的临时卡片：结果不进群共享的卡片，
+// 几个人同时搜索也互不影响。瞬时失败转后台重试，返回错误表示发不出去。
+func (b *Bot) sendSearchCard(ctx context.Context, chatID, openID, roomID, query string, found []domain.Track) error {
+	tracks := make([]TrackRef, 0, len(found))
+	for _, t := range found {
+		tracks = append(tracks, TrackRef{
+			Source: t.Source, Label: b.safeExternal(ctx, b.reg.Label(t.Source)), SourceID: t.SourceID,
+			Title: b.safeExternal(ctx, t.Title), Artist: b.safeExternal(ctx, t.Artist), Duration: t.DurationSec,
+		})
+	}
+	card := BuildSearchCard(roomID, b.safeExternal(ctx, query), tracks)
+	sendCtx, cancel := context.WithTimeout(withPreSanitized(ctx), 5*time.Second)
+	defer cancel()
+	err := b.client.SendEphemeralCard(sendCtx, chatID, openID, card)
+	if err == nil {
+		return nil
+	}
+	if IsRetryableErr(err) {
+		go b.retrySendEphemeral(chatID, openID, card)
+		return nil
+	}
+	b.log.Error("send search card", "chat", chatIDSafe(chatID), "err", err)
+	return err
 }
 
 func botSearchErr(err error) string {

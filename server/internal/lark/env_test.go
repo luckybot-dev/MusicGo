@@ -39,6 +39,7 @@ type sentDM struct {
 	chatID string
 	openID string
 	text   string
+	card   map[string]any
 }
 
 type patchRec struct {
@@ -52,6 +53,7 @@ type fakeClient struct {
 	cards          []sentCard
 	texts          []sentText
 	dms            []sentDM
+	dmErr          error // 非空：临时卡片一律发不出去（不可重试）
 	patches        []patchRec
 	patchErrs      map[string][]error // msgID → 错误队列（每次尝试弹出队首；空=成功）
 	patchAttempts  map[string]int     // msgID → PatchCard 总尝试次数（含失败）
@@ -199,6 +201,9 @@ func (f *fakeClient) SendEphemeralCard(_ context.Context, chatID, openID string,
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.dmErr != nil {
+		return f.dmErr
+	}
 	if f.dmFail > 0 {
 		f.dmFail--
 		return &RetryableError{Err: errFakeNet, RetryAfter: 10 * time.Millisecond}
@@ -223,7 +228,7 @@ func (f *fakeClient) SendEphemeralCard(_ context.Context, chatID, openID string,
 			}
 		}
 	}
-	f.dms = append(f.dms, sentDM{chatID, openID, title + "\n" + link})
+	f.dms = append(f.dms, sentDM{chatID, openID, title + "\n" + link, card})
 	return nil
 }
 
@@ -311,6 +316,19 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return s
+}
+
+// searchCardsTo 返回某人在某群收到的、仅本人可见的搜索结果卡。
+func (f *fakeClient) searchCardsTo(chatID, openID string) []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []map[string]any
+	for _, d := range f.dms {
+		if d.chatID == chatID && d.openID == openID && strings.HasPrefix(d.text, "点歌搜索：") {
+			out = append(out, d.card)
+		}
+	}
+	return out
 }
 
 // cardsTo 返回发到某群的全部卡片。
