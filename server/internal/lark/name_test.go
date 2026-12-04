@@ -8,6 +8,7 @@ import (
 
 	"github.com/luckybot-dev/MusicGo/server/internal/domain"
 	"github.com/luckybot-dev/MusicGo/server/internal/server"
+	"github.com/luckybot-dev/MusicGo/server/internal/store"
 )
 
 // ===== 名字同步（users 表改名 → 运行中房间/通知/持久化全部用新名） =====
@@ -191,6 +192,133 @@ func TestNameMemberNameChangedEvent(t *testing.T) {
 	time.Sleep(400 * time.Millisecond)
 	if n := e.notifyCount(e.roomID); n != n0 {
 		t.Fatalf("改名不应触发群通知广播：%d → %d", n0, n)
+	}
+}
+
+// 真人曾被误建成机器人：飞书说是 user 后更正身份、名字与房间成员，重启仍在；
+// 反方向（未知 sender_type）不降级真人；真正的机器人不受影响。
+func TestKindCorrectedWhenLarkSaysUser(t *testing.T) {
+	dbPath := t.TempDir() + "/kind.db"
+	e := newLarkEnvAt(t, dbPath, func(c *Config) { c.BotNameCooldown = 30 * time.Millisecond })
+	ctx := context.Background()
+	chatID := "ock"
+	e.bindChat(chatID, "ou_ownerk")
+	memberKind := func(env *larkEnv, id string) string {
+		kind := ""
+		_ = env.rt.Read(e.roomID, func(r *domain.Room, _ server.Live) {
+			if m := r.Member(id); m != nil {
+				kind = m.Kind
+			}
+		})
+		return kind
+	}
+
+	e.bot.OnMessage(ctx, botMessage(chatID, "ou_wrong", "点歌 fake://track/k1?duration=600", "k1"))
+	e.bot.OnMessage(ctx, botMessage(chatID, "ou_realbot", "点歌 fake://track/k2?duration=600", "k2"))
+	u, _ := e.st.UserByIdentity(ctx, "feishu", "ou_wrong")
+	if u == nil || u.Kind != domain.KindAgent || memberKind(e, u.ID) != domain.KindAgent {
+		t.Fatalf("前置：应先被建成机器人：%+v", u)
+	}
+
+	e.client.mu.Lock()
+	e.client.botNames[chatID+"|ou_wrong"] = "王小明"
+	e.client.mu.Unlock()
+	onlineHumans := func() (n int) {
+		_ = e.rt.Read(e.roomID, func(_ *domain.Room, live server.Live) { n = live.OnlineHumans() })
+		return n
+	}
+	if _, err := e.rt.Attach(e.roomID, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	humans := onlineHumans()
+	e.bot.OnMessage(ctx, GroupMessage{SenderType: "user", ChatID: chatID, OpenID: "ou_wrong", Text: "点歌 fake://track/k3?duration=600", EventID: "k3"})
+	if n := onlineHumans(); n != humans+1 {
+		t.Fatalf("更正后在线真人数应加一：%d → %d", humans, n)
+	}
+	evs, _ := e.st.EventsAfter(ctx, e.roomID, 0, 1000)
+	sawKind, sawPresence := false, false
+	for _, ev := range evs {
+		sawKind = sawKind || ev.Type == "member_kind_changed"
+		sawPresence = sawPresence || (sawKind && ev.Type == "presence_changed")
+	}
+	if !sawKind || !sawPresence {
+		t.Fatalf("应先后发 member_kind_changed 与 presence_changed：%v %v", sawKind, sawPresence)
+	}
+	got, _ := e.st.UserByIdentity(ctx, "feishu", "ou_wrong")
+	if got == nil || got.ID != u.ID || got.Kind != domain.KindHuman || got.Name != "王小明" {
+		t.Fatalf("应更正为真人并取真名：%+v", got)
+	}
+	if k := memberKind(e, u.ID); k != domain.KindHuman {
+		t.Fatalf("房间成员身份未同步：%q", k)
+	}
+
+	// 未知类型不降级
+	e.bot.OnMessage(ctx, GroupMessage{SenderType: "", ChatID: chatID, OpenID: "ou_wrong", Text: "点歌 fake://track/k4?duration=600", EventID: "k4"})
+	if got, _ = e.st.UserByIdentity(ctx, "feishu", "ou_wrong"); got.Kind != domain.KindHuman {
+		t.Fatalf("未知 sender_type 不应把真人降级：%+v", got)
+	}
+	rb, _ := e.st.UserByIdentity(ctx, "feishu", "ou_realbot")
+	if rb == nil || rb.Kind != domain.KindAgent || memberKind(e, rb.ID) != domain.KindAgent {
+		t.Fatalf("真正的机器人不应受影响：%+v", rb)
+	}
+
+	// 卡片点击没有发言者类型：不在真人名单里不更正，在名单里才更正
+	click := func(id string) {
+		e.bot.OnCardAction(ctx, CardActionInput{EventID: id, ChatID: chatID, OpenID: "ou_realbot",
+			Value: map[string]any{"action": "refresh", "room_id": e.roomID}})
+	}
+	click("k5")
+	if rb, _ = e.st.UserByIdentity(ctx, "feishu", "ou_realbot"); rb.Kind != domain.KindAgent {
+		t.Fatalf("名单里没有的人点卡片不应变成真人：%+v", rb)
+	}
+	e.client.mu.Lock()
+	e.client.botNames[chatID+"|ou_realbot"] = "李小红"
+	e.client.mu.Unlock()
+	time.Sleep(40 * time.Millisecond) // 过了查名单失败的冷却
+	click("k6")
+	if rb, _ = e.st.UserByIdentity(ctx, "feishu", "ou_realbot"); rb.Kind != domain.KindHuman {
+		t.Fatalf("真人名单里的人点卡片应更正：%+v", rb)
+	}
+	if rb.Name != "李小红" {
+		t.Fatalf("应直接用名单里的名字：%+v", rb)
+	}
+
+	// 有令牌的 agent 是特意创建的 AI 账号：真人的飞书身份挂在上面也不更正
+	ai := store.User{ID: domain.NewID("u_"), Kind: domain.KindAgent, Name: "点歌AI", CreatedAt: time.Now()}
+	if err := e.st.CreateUser(ctx, ai); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.CreateToken(ctx, store.Token{ID: domain.NewID("tk_"), UserID: ai.ID, Hash: domain.HashToken("mgt_test_ai"), CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.AddIdentity(ctx, ai.ID, "feishu", "ou_ai_person"); err != nil {
+		t.Fatal(err)
+	}
+	e.bot.OnMessage(ctx, GroupMessage{SenderType: "user", ChatID: chatID, OpenID: "ou_ai_person", Text: "队列", EventID: "k7"})
+	if got, _ := e.st.GetUser(ctx, ai.ID); got == nil || got.Kind != domain.KindAgent {
+		t.Fatalf("AI 账号不应被升成真人：%+v", got)
+	}
+
+	// 房间里的身份落后于 users 表：下次操作补齐
+	e.rt.SyncUserKind(u.ID, domain.KindAgent)
+	e.bot.OnMessage(ctx, GroupMessage{SenderType: "user", ChatID: chatID, OpenID: "ou_wrong", Text: "点歌 fake://track/k8?duration=600", EventID: "k8"})
+	if k := memberKind(e, u.ID); k != domain.KindHuman {
+		t.Fatalf("房间身份应补齐：%q", k)
+	}
+
+	// 只改 users 表（运维修数据）：重启加载时对齐到房间，并升 revision 让网页重取快照
+	e.rt.SyncUserKind(u.ID, domain.KindAgent)
+	var rev, rev2 int64
+	_ = e.rt.Read(e.roomID, func(r *domain.Room, _ server.Live) { rev = r.Revision })
+	e.rt.Close()
+	e2 := newLarkEnvAt(t, dbPath)
+	defer e2.rt.Close()
+	if memberKind(e2, u.ID) != domain.KindHuman || memberKind(e2, rb.ID) != domain.KindHuman {
+		t.Fatal("重启后成员身份应以 users 表为准")
+	}
+	_ = e2.rt.Read(e.roomID, func(r *domain.Room, _ server.Live) { rev2 = r.Revision })
+	if rev2 <= rev {
+		t.Fatalf("对齐身份后应升 revision：%d → %d", rev, rev2)
 	}
 }
 

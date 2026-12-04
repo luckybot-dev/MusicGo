@@ -42,6 +42,18 @@ func (r *Room) RenameMember(userID, name string, now time.Time) []Event {
 	}, now)}
 }
 
+// SetMemberKind 同步成员身份（users 表为准）。身份相同或不存在的成员不产生事件。
+func (r *Room) SetMemberKind(userID, kind string, now time.Time) []Event {
+	m := r.Members[userID]
+	if m == nil || m.Kind == kind {
+		return nil
+	}
+	m.Kind = kind
+	return []Event{r.emit("member_kind_changed", map[string]any{
+		"user_id": userID, "kind": kind,
+	}, now)}
+}
+
 // Kick 踢人（owner）。被踢者的 pending 条目一并移出；正在播的条目不受影响。
 func (r *Room) Kick(a Actor, targetID string, now time.Time) ([]Event, error) {
 	if a.Role != RoleOwner {

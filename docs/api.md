@@ -251,6 +251,8 @@
 |---|---|
 | `room_created` | `name`, `owner` |
 | `member_joined` | `user_id`, `kind`, `name` |
+| `member_name_changed` | `user_id`, `name` |
+| `member_kind_changed` | `user_id`, `kind`（误记成 agent 的真人被更正为 human） |
 | `member_role_changed` | `user_id`, `role` |
 | `member_kicked` | `user_id`, `removed_entry_ids`（被移出的 pending 条目） |
 | `owner_transferred` | `from_user_id`, `to_user_id` |

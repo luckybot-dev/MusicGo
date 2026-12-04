@@ -264,3 +264,17 @@ describe('roomState', () => {
     expect(calcResyncRetryMs(10)).toBe(10000)
   })
 })
+
+test('member_name_changed and member_kind_changed update the member in place', () => {
+  const base = applySnapshot({
+    id: 'r_1',
+    revision: 1,
+    members: [{ user_id: 'u_x', kind: 'agent', name: 'old', role: 'admin', joined_at: '' }],
+    online: [],
+    queue: [],
+    history: [],
+  } as unknown as RoomSnapshot)
+  let state = applyWsEvent(base, 2, { type: 'member_name_changed', user_id: 'u_x', name: 'new' }, 0)
+  state = applyWsEvent(state, 3, { type: 'member_kind_changed', user_id: 'u_x', kind: 'human' }, 0)
+  expect(state.snapshot?.members[0]).toMatchObject({ kind: 'human', name: 'new', role: 'admin' })
+})

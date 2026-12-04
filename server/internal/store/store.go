@@ -105,6 +105,20 @@ func (s *Store) UpdateUserName(ctx context.Context, id, name string) error {
 	return err
 }
 
+// CorrectToHuman 把误建成 agent 的用户更正为 human；name 非空时一并改名（同一条语句，不会只改一半）。
+// 持有过令牌的 agent 是管理员特意创建的 AI 账号（真人可用绑定码把飞书身份挂上去），不更正。
+// 返回是否真的改了。
+func (s *Store) CorrectToHuman(ctx context.Context, id, name string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE users SET kind=?, name=CASE WHEN ?='' THEN name ELSE ? END
+		WHERE id=? AND kind=? AND NOT EXISTS (SELECT 1 FROM tokens WHERE tokens.user_id=users.id)`,
+		domain.KindHuman, name, name, id, domain.KindAgent)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // DeleteUser 删除用户（并发建用户冲突时清理孤儿行用）。
 func (s *Store) DeleteUser(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id=?`, id)
@@ -366,6 +380,24 @@ func (s *Store) AllUserNames(ctx context.Context) (map[string]string, error) {
 			return nil, err
 		}
 		out[id] = name
+	}
+	return out, rows.Err()
+}
+
+// AllUserKinds 返回 userID→kind 全表（重启时对齐房间成员身份用）。
+func (s *Store) AllUserKinds(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, kind FROM users`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, kind string
+		if err := rows.Scan(&id, &kind); err != nil {
+			return nil, err
+		}
+		out[id] = kind
 	}
 	return out, rows.Err()
 }

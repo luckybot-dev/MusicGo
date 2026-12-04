@@ -194,6 +194,8 @@ export interface VoteSkipResponse {
 export type WsEventPayload =
   | { type: 'room_created'; name: string; owner: string }
   | { type: 'member_joined'; user_id: string; kind: UserKind; name: string }
+  | { type: 'member_name_changed'; user_id: string; name: string }
+  | { type: 'member_kind_changed'; user_id: string; kind: UserKind }
   | { type: 'member_role_changed'; user_id: string; role: RoomRole }
   | { type: 'member_kicked'; user_id: string; removed_entry_ids: string[] }
   | { type: 'owner_transferred'; from_user_id: string; to_user_id: string }
