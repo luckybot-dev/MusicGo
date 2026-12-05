@@ -1,0 +1,76 @@
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    paths: [ios/**, .github/workflows/ios.yml]
+  pull_request:
+    paths: [ios/**, .github/workflows/ios.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # 想换机器（如 Hayabuild 的 hayabuild-macos），设仓库变量 IOS_RUNNER 即可，不用改这里。
+    runs-on: ${{ vars.IOS_RUNNER || 'macos-26' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: 生成 Xcode 工程
+        run: |
+          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          cd ios && xcodegen
+      - name: 测试 MusicGoKit
+        run: swift test --package-path ios/MusicGoKit
+      - name: 选择模拟器
+        run: |
+          id="$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          found = [(r, d) for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds if d["name"].startswith("iPhone")]
+          version = lambda r: [int(n) for n in r.rsplit("iOS-", 1)[1].split("-")]
+          newest = max((r for r, _ in found), key=version)
+          print(next(d["udid"] for r, d in found if r == newest))')"
+          xcrun simctl list devices | grep "$id"
+          echo "DEVICE=$id" >> "$GITHUB_ENV"
+      - name: 编译
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild build-for-testing -quiet -project ios/MusicGo.xcodeproj -scheme MusicGo \
+            -destination "id=$DEVICE"
+      - name: 启动测试服务端
+        run: echo "TEST_RUNNER_MUSICGO_LINK=$(ios/scripts/test-server.sh "$RUNNER_TEMP/server")" >> "$GITHUB_ENV"
+      - name: 启动模拟器
+        run: xcrun simctl bootstatus "$DEVICE" -b
+      - name: 界面测试
+        id: ui
+        run: |
+          xcodebuild test-without-building \
+            -project ios/MusicGo.xcodeproj -scheme MusicGo -destination "id=$DEVICE" \
+            -resultBundlePath "$RUNNER_TEMP/result.xcresult"
+      - name: 取出截图
+        if: always() && steps.ui.outcome != 'skipped'
+        run: |
+          kill "$(cat "$RUNNER_TEMP/server/pid")" || true
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/result.xcresult" \
+            --output-path "$RUNNER_TEMP/screenshots"
+          cp "$RUNNER_TEMP/server/log" "$RUNNER_TEMP/screenshots/server.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ios-screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
+          retention-days: 14

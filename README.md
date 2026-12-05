@@ -60,6 +60,7 @@ http://127.0.0.1:8870/rooms/<房间 ID>#token=<令牌>
 |---|---|
 | `server/` | Go 服务端和命令行：房间、队列、播放、音源、歌词、飞书 |
 | `web/` | 网页大屏：React、TypeScript、Vite |
+| `ios/` | iOS 客户端（SwiftUI），见 [ios/README.md](ios/README.md) |
 | `mcp/` | 给 AI Agent 用的 MCP 工具：服务端自带的 `/mcp` 远程入口，以及本地程序 |
 | `deploy/` | systemd、Caddy 配置，以及发布、备份、升级脚本 |
 | `docs/` | 文档 |

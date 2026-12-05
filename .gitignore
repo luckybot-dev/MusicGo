@@ -35,3 +35,9 @@ filter-allow.txt
 .DS_Store
 .idea/
 .vscode/
+
+# iOS：Xcode 工程由 ios/project.yml 生成
+/ios/*.xcodeproj/
+/ios/App/Info.plist
+.build/
+/ios/build/
