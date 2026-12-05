@@ -13,6 +13,8 @@ export type ApiErrorCode =
   | 'already_member'
   | 'invite_invalid'
   | 'queue_limit_exceeded'
+  | 'stale_queue'
+  | 'batch_rejected'
   | 'not_embeddable'
   | 'unsupported_url'
   | 'rate_limited'
@@ -72,6 +74,16 @@ export interface QueueEntry {
   requested_by: string
   on_behalf_of: string | null
   queued_at: string
+  /** Set when the entry belongs to a DJ segment; nobody else's request lands inside one. */
+  set_id?: string
+}
+
+export interface DJGrant {
+  user_id: string
+  granted_by: string
+  since: string
+  until: string
+  max_pending: number
 }
 
 export interface PlaybackState {
@@ -137,6 +149,9 @@ export interface RoomSnapshot {
   online: string[]
   bindings: BindingInfo[]
   history: HistoryItem[]
+  /** Active DJs (older servers omit it). */
+  djs?: DJGrant[]
+  queue_version?: string
   already_member?: boolean
 }
 
@@ -209,7 +224,16 @@ export type WsEventPayload =
     }
   | { type: 'track_enqueued'; entry: QueueEntry }
   | { type: 'entry_retracted'; entry_id: string; by: string; reason: 'retract' | 'kicked' }
-  | { type: 'queue_reordered'; entry_id: string; from: number; to: number }
+  | { type: 'queue_reordered'; entry_id?: string; from?: number; to?: number; entry_ids?: string[] }
+  | {
+      type: 'dj_granted'
+      user_id: string
+      by: string
+      since: string
+      until: string
+      max_pending: number
+    }
+  | { type: 'dj_ended'; user_id: string; by: string; reason: 'revoked' | 'resigned' | 'expired' }
   | {
       type: 'playback_started'
       entry_id: string

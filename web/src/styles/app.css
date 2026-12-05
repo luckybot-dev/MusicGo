@@ -1940,3 +1940,26 @@ button:disabled {
     font-size: 0.8125rem;
   }
 }
+
+.dj-form-fields {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.dj-form-fields .text-input {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+
+.dj-co-label {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.queue-set-label {
+  font-weight: 600;
+}

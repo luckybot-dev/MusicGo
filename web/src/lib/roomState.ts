@@ -1,4 +1,4 @@
-import type { HistoryItem, QueueEntry, RoomMember, RoomSnapshot, WsEventPayload } from '../types/api'
+import type { DJGrant, HistoryItem, QueueEntry, RoomMember, RoomSnapshot, WsEventPayload } from '../types/api'
 
 export interface RoomStoreState {
   snapshot: RoomSnapshot | null
@@ -61,6 +61,11 @@ export function resolveCurrentEntry(snapshot: RoomSnapshot | null): QueueEntry |
     return null
   }
   return snapshot.playback.entry ?? null
+}
+
+/** Active DJ grants at `nowMs` (the server drops expired ones a moment later). */
+export function activeDJs(snapshot: RoomSnapshot | null, nowMs: number): DJGrant[] {
+  return (snapshot?.djs ?? []).filter((g) => Date.parse(g.until) > nowMs)
 }
 
 export function getPendingQueue(snapshot: RoomSnapshot | null): QueueEntry[] {
@@ -257,6 +262,9 @@ export function applyWsEvent(
     case 'queue_reordered': {
       const { entry_id, from, to } = payload
       if (
+        entry_id !== undefined &&
+        from !== undefined &&
+        to !== undefined &&
         from >= 0 &&
         from < prev.queue.length &&
         to >= 0 &&
@@ -270,6 +278,26 @@ export function applyWsEvent(
       } else {
         needsResync = true
       }
+      break
+    }
+
+    case 'dj_granted': {
+      const others = (prev.djs ?? []).filter((g) => g.user_id !== payload.user_id)
+      next.djs = [
+        ...others,
+        {
+          user_id: payload.user_id,
+          granted_by: payload.by,
+          since: payload.since,
+          until: payload.until,
+          max_pending: payload.max_pending,
+        },
+      ]
+      break
+    }
+
+    case 'dj_ended': {
+      next.djs = (prev.djs ?? []).filter((g) => g.user_id !== payload.user_id)
       break
     }
 

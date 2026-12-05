@@ -29,9 +29,11 @@ type GroupMessage struct {
 	EventID    string
 	ChatID     string
 	OpenID     string
-	SenderType string // "user" | "bot" | 其他未知（一律按机器人处理）
-	MsgType    string // text | post | ...
-	Text       string // 已剥离 @占位、去零宽并规范化空白
+	SenderType string   // "user" | "bot" | 其他未知（一律按机器人处理）
+	MsgType    string   // text | post | ...
+	Text       string   // 已剥离 @占位、去零宽并规范化空白
+	Mentions   []string // 消息里 @ 到的名字（已去掉本机器人），供「DJ @某人」使用
+	mentionIDs []string // 与 Mentions 一一对应的 open_id
 }
 
 // CardActionInput 是规范化后的卡片回调事件。
@@ -402,6 +404,10 @@ func (b *Bot) OnMessage(ctx context.Context, m GroupMessage) {
 			b.cmdRetract(ctx, m, bound.RoomID)
 		case "大屏", "screen":
 			b.cmdScreen(ctx, m, bound.RoomID)
+		case "dj":
+			b.cmdDJ(ctx, m, bound.RoomID, rest)
+		case "踢", "踢出", "kick":
+			b.cmdKick(ctx, m, bound.RoomID, rest)
 		default:
 			// 纯链接也视作点歌
 			if isURL(text) {
@@ -473,6 +479,8 @@ MusicGo 点歌机器人 · 指令：
 选 <序号>（关键词搜索后 5 分钟内有效）| 队列 | 正在播放 | 切歌 | 投票切歌
 暂停 | 继续（仅房主/管理员）
 撤回（撤回自己最近一条待播）| 大屏 | 帮助
+DJ <名字/@/u_id> [2小时]（房主/管理员指定 DJ，有人值班时是交接）| DJ 加 <名字>（同时值班）| DJ 下台 | DJ（查看当前 DJ）
+踢 <名字/@/u_id>（仅房主，移出房间并撤下其待播）
 卡片按钮：切歌投票 / 暂停继续 / 打开大屏（群内发你个人链接，仅你可见）`
 
 // botHelpFor：按搜索开关返回机器人的纯文本帮助（关闭时不介绍关键词搜索）。

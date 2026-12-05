@@ -1,6 +1,6 @@
 # musicgo-mcp
 
-MusicGo 的 MCP（Model Context Protocol）工具：让 AI Agent 通过标准 MCP 工具查看房间、查看正在播放和队列、搜索、点歌（可代点）、撤回自己点的歌、投票切歌、直接切歌、暂停/继续。
+MusicGo 的 MCP（Model Context Protocol）工具：让 AI Agent 通过标准 MCP 工具查看房间、查看正在播放和队列、搜索（可一次搜多个关键词）、点歌（可代点）、批量编辑队列、撤回自己点的歌、投票切歌、直接切歌、暂停/继续。
 
 有两种接法，工具、身份和权限完全一样：
 
@@ -48,8 +48,9 @@ MusicGo MCP 以 **GNU Affero General Public License v3.0（AGPL-3.0-only）** �
 | `list_rooms` | 列出所在房间（房间 ID、名称、角色、播放状态、当前条目） | 无 |
 | `get_now_playing` | 房间信息、我的角色/类型/待播上限、正在播放曲目、推算进度、点歌人、`on_behalf_of`、`is_mine`、票数与门槛 | `room_id`（可选） |
 | `get_queue` | 待播队列（不含正在播放），含位置、`entry_id`、点歌人、`on_behalf_of`、`is_mine`、我的待播数量/上限 | `room_id`（可选） |
-| `search_tracks` | 搜索曲目 | `query`（必填）、`source`（省略时用服务端默认音源，结果里的 `sources` 列出可选的）、`limit`（默认 5，上限 25） |
+| `search_tracks` | 搜索曲目；传 `queries` 一次搜多个关键词，结果按关键词分组 | `query` 或 `queries`（最多 10 个）、`source`（省略时用服务端默认音源，结果里的 `sources` 列出可选的）、`limit`（默认 5，上限 25） |
 | `enqueue_track` | 点歌；房间空闲时立即开播，否则入队 | `room_id`、`url` 或 `source`+`track_id`、`on_behalf_of`（可选） |
+| `edit_queue` | 批量编辑队列：`add` / `remove` / `reorder` / `move` 一次提交，全部成功才生效 | `ops`（必填）、`if_queue_version`（推荐，来自 `get_queue`）、`dry_run` |
 | `retract_track` | 撤回自己点的未播歌曲 | `entry_id`（必填） |
 | `vote_skip` | 对当前曲目投票切歌 | `entry_id`（必填） |
 | `skip_track` | 直接切歌（owner/admin 或点歌人本人） | `entry_id`（必填） |
@@ -57,6 +58,22 @@ MusicGo MCP 以 **GNU Affero General Public License v3.0（AGPL-3.0-only）** �
 | `resume_playback` | 继续（仅 owner/admin） | `room_id`（可选） |
 
 需要 `room_id` 的工具都可以省略该参数：先用环境变量 `MUSICGO_ROOM_ID`（仅本地方式），没有配置则用你所在的唯一一个房间；在多个房间里时返回带 `list_rooms` 指引的错误。
+
+### 批量编辑与 DJ
+
+`edit_queue` 的每条操作仍按单条规则执行：查重、待播上限照常，不能删或挪别人的歌。任何一条失败，整批都不生效，错误里列出每条失败的原因。
+
+- `reorder`：给出自己若干首歌的新先后顺序，它们依次填回原来占的那些位置，别人的歌位置不动。
+- `move`：调整任意条目的位置，仅 owner/admin。
+- `if_queue_version`：从 `get_queue` 拿到；提交时队列已经变了就返回 `stale_queue`，重新读取再提交。
+- `dry_run: true`：只预演，返回执行后的队列，房间不变。
+
+房主或管理员可以在网页、飞书（`DJ <名字> 2小时`）或接口（`POST /v1/rooms/{id}/djs`）指定 DJ。DJ 期间（`get_now_playing` 的 `me.dj` 非空）：
+
+- 待播上限提高（默认 30 首），一批最多 50 条操作。
+- `add` 可以写 `set`，把几首歌编成段落（一段最多 12 首）。写任意标签表示新段落，同一标签的歌连在一起；写已有的 `set_id`（`s_` 开头）表示接到那段末尾。
+- 段落中间不会被别人插队。fair 模式下整段只算 DJ 的一轮，别人点的歌排在段落之间。
+- 到期后恢复普通上限，已排好的段落照常播完，仍然受保护。
 
 `retract_track` / `vote_skip` / `skip_track` **必须显式传 `entry_id`**，工具不会自动代填：先调用 `get_queue` 或 `get_now_playing`，再用返回的最新 ID 操作，避免状态刚好切换时误操作到下一首。
 

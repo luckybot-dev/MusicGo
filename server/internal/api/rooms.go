@@ -304,6 +304,32 @@ func (a *App) resolveTrack(r *http.Request, req enqueueReq) (domain.Track, error
 	return domain.Track{}, domain.Errf(domain.CodeInvalidRequest, "需要 url 或 source+track_id")
 }
 
+// prepareTrack 做点歌前房间外的全部准备：检查代点名、解析曲目、检查曲目内容。
+// 返回的错误都是 *domain.Error，可直接写给客户端。
+func (a *App) prepareTrack(r *http.Request, req enqueueReq) (domain.Track, error) {
+	if req.OnBehalfOf != "" && a.rt.Filter().Enabled() {
+		if a.rt.CheckText(r.Context(), "on_behalf_of", req.OnBehalfOf) {
+			return domain.Track{}, domain.ErrContentBlocked()
+		}
+		if behalfUser, err := a.st.GetUser(r.Context(), req.OnBehalfOf); err == nil && behalfUser != nil {
+			if a.rt.CheckText(r.Context(), "on_behalf_of", behalfUser.Name) {
+				return domain.Track{}, domain.ErrContentBlocked()
+			}
+		}
+	}
+	track, err := a.resolveTrack(r, req)
+	if err != nil {
+		if _, ok := err.(*sourceUnsupportedError); ok {
+			return domain.Track{}, domain.ErrDetails("unsupported_url", "没有音源能识别该链接", map[string]any{"url": req.URL})
+		}
+		return domain.Track{}, err
+	}
+	if a.rt.CheckTrack(r.Context(), "enqueue", track) {
+		return domain.Track{}, domain.ErrContentBlocked()
+	}
+	return track, nil
+}
+
 type sourceUnsupportedError struct{ url string }
 
 func (e *sourceUnsupportedError) Error() string { return "unsupported_url" }
@@ -321,29 +347,9 @@ func (a *App) handleEnqueue(w http.ResponseWriter, r *http.Request, u *store.Use
 		writeDomainError(w, err)
 		return
 	}
-	if req.OnBehalfOf != "" && a.rt.Filter().Enabled() {
-		if a.rt.CheckText(r.Context(), "on_behalf_of", req.OnBehalfOf) {
-			writeDomainError(w, domain.ErrContentBlocked())
-			return
-		}
-		if behalfUser, err := a.st.GetUser(r.Context(), req.OnBehalfOf); err == nil && behalfUser != nil {
-			if a.rt.CheckText(r.Context(), "on_behalf_of", behalfUser.Name) {
-				writeDomainError(w, domain.ErrContentBlocked())
-				return
-			}
-		}
-	}
-	track, err := a.resolveTrack(r, req)
+	track, err := a.prepareTrack(r, req)
 	if err != nil {
-		if _, ok := err.(*sourceUnsupportedError); ok {
-			writeError(w, "unsupported_url", "没有音源能识别该链接", map[string]any{"url": req.URL})
-			return
-		}
 		writeDomainError(w, err)
-		return
-	}
-	if a.rt.CheckTrack(r.Context(), "enqueue", track) {
-		writeDomainError(w, domain.ErrContentBlocked())
 		return
 	}
 	a.idempotent(w, r, u, roomID(r), idemKey(r), func() (int, any) {
@@ -364,11 +370,13 @@ func (a *App) handleEnqueue(w http.ResponseWriter, r *http.Request, u *store.Use
 
 func (a *App) handleQueue(w http.ResponseWriter, r *http.Request, u *store.User) {
 	var entries []*domain.Entry
+	var version string
 	allowed := false
 	err := a.rt.Read(roomID(r), func(rd *domain.Room, _ server.Live) {
 		if rd.Member(u.ID) != nil {
 			allowed = true
-			entries = rd.Queue
+			entries = append([]*domain.Entry{}, rd.Queue...)
+			version = rd.QueueVersion()
 		}
 	})
 	if err != nil {
@@ -382,7 +390,7 @@ func (a *App) handleQueue(w http.ResponseWriter, r *http.Request, u *store.User)
 	if entries == nil {
 		entries = []*domain.Entry{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "queue_version": version})
 }
 
 func (a *App) handleRetract(w http.ResponseWriter, r *http.Request, u *store.User) {

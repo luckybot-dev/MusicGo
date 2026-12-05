@@ -462,7 +462,7 @@ func (rm *room) detach(sub *Subscriber) {
 // schedule 计算并设置下一次自动切歌的 timer。tick 触发后 timerActive=false，
 // 即使到点时刻未变也会重新挂上（防死锁）。
 func (rm *room) schedule() {
-	at, ok := rm.state.NextAdvanceAt()
+	at, ok := rm.state.NextWakeAt()
 	if !ok {
 		if rm.timer != nil {
 			rm.timer.Stop()

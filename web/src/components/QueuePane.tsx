@@ -61,6 +61,14 @@ export function QueuePane({
                       {entry.track.title}
                     </div>
                     <div className="row-sub">
+                      {entry.set_id && (
+                        <>
+                          <span className="queue-set-label">
+                            {entries[idx - 1]?.set_id === entry.set_id ? 'DJ 段落（续）' : 'DJ 段落'}
+                          </span>
+                          {' · '}
+                        </>
+                      )}
                       {entry.track.artist} · 点歌：{formatEntryRequester(memberMap, entry.requested_by, entry.on_behalf_of)}
                     </div>
                   </div>

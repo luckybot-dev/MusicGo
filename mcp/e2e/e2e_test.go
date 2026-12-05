@@ -715,3 +715,82 @@ func TestMCPEndToEnd(t *testing.T) {
 		t.Fatalf("缺少令牌时 stderr 未说明 MUSICGO_TOKEN：%q", missingErr.String())
 	}
 }
+
+// TestMCPEditQueueDJ 覆盖批量编辑：整批原子、dry_run、DJ 段落不被插队、stale_queue。
+func TestMCPEditQueueDJ(t *testing.T) {
+	root := repoRoot(t)
+	serverDir := serverSource(t)
+	tmp := t.TempDir()
+	mcpBin := filepath.Join(tmp, "musicgo-mcp")
+	serverBin := filepath.Join(tmp, "musicgo")
+	build(t, root, "./cmd/musicgo-mcp", mcpBin)
+	build(t, serverDir, "./cmd/musicgo", serverBin)
+
+	db := filepath.Join(tmp, "musicgo-dj.db")
+	owner := createUser(t, serverBin, db, "human", "房主")
+	agent := createUser(t, serverBin, db, "agent", "DJ机器人")
+	srv := startServer(t, serverBin, db, freePort(t))
+
+	_, created := apiRequest(t, http.MethodPost, srv.url+"/v1/rooms", owner.Token, map[string]any{"name": "DJ 房间"})
+	roomID, invite := str(created, "room", "id"), str(created, "room", "invite_code")
+	apiRequest(t, http.MethodPost, srv.url+"/v1/rooms/"+roomID+"/join", agent.Token, map[string]any{"invite_code": invite})
+	apiRequest(t, http.MethodPost, srv.url+"/v1/rooms/"+roomID+"/queue", owner.Token, map[string]any{"url": "fake://track/now?duration=600"})
+
+	dj := connectRemote(t, srv.url+"/mcp", agent.Token)
+	add := func(id, set string) map[string]any {
+		op := map[string]any{"op": "add", "url": "fake://track/" + id + "?duration=200"}
+		if set != "" {
+			op["set"] = set
+		}
+		return op
+	}
+
+	// 不是 DJ：上限 2，三首整批被拒，且不能用 set
+	msg := mustError(t, dj, "edit_queue", map[string]any{"ops": []any{add("a", ""), add("b", ""), add("c", "")}})
+	wantContain(t, msg, "[batch_rejected]", "queue_limit_exceeded")
+	msg = mustError(t, dj, "edit_queue", map[string]any{"ops": []any{add("a", "x")}})
+	wantContain(t, msg, "[batch_rejected]", "forbidden")
+
+	// 房主指定 DJ
+	status, _ := apiRequest(t, http.MethodPost, srv.url+"/v1/rooms/"+roomID+"/djs", owner.Token, map[string]any{"user_id": agent.ID, "duration_minutes": 60})
+	if status != http.StatusOK {
+		t.Fatalf("grant DJ HTTP %d", status)
+	}
+	np := mustCall(t, dj, "get_now_playing", map[string]any{})
+	if str(np, "me", "dj", "user_id") != agent.ID || num(np, "me", "pending_limit") != 30 {
+		t.Fatalf("应显示 DJ 身份和上限 30: %v", np["me"])
+	}
+	q := mustCall(t, dj, "get_queue", map[string]any{})
+	version := str(q, "queue_version")
+	if version == "" {
+		t.Fatal("get_queue 应返回 queue_version")
+	}
+
+	ops := []any{add("a", "open"), add("b", "open"), add("c", "open")}
+	preview := mustCall(t, dj, "edit_queue", map[string]any{"ops": ops, "dry_run": true, "if_queue_version": version})
+	if boolean(preview, "applied") || len(arr(preview, "queue")) != 3 {
+		t.Fatalf("dry_run 预览不对: %v", preview)
+	}
+	done := mustCall(t, dj, "edit_queue", map[string]any{"ops": ops, "if_queue_version": version})
+	if !boolean(done, "applied") {
+		t.Fatalf("应生效: %v", done)
+	}
+	// 房主再点一首，不会插进段落
+	apiRequest(t, http.MethodPost, srv.url+"/v1/rooms/"+roomID+"/queue", owner.Token, map[string]any{"url": "fake://track/x?duration=200"})
+	q = mustCall(t, dj, "get_queue", map[string]any{})
+	var order []string
+	for _, e := range arr(q, "entries") {
+		order = append(order, str(e.(map[string]any), "source_id"))
+	}
+	if strings.Join(order, ",") != "a,b,c,x" {
+		t.Fatalf("段落被插队: %v", order)
+	}
+	// 旧版本号
+	wantContain(t, mustError(t, dj, "edit_queue", map[string]any{"ops": []any{add("d", "")}, "if_queue_version": version}), "[stale_queue]")
+
+	// 批量搜索
+	res := mustCall(t, dj, "search_tracks", map[string]any{"queries": []string{"one", "two"}, "source": "fake", "limit": 2})
+	if len(arr(res, "results")) != 2 {
+		t.Fatalf("批量搜索应按关键词分组: %v", res)
+	}
+}

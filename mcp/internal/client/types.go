@@ -51,6 +51,7 @@ type Entry struct {
 	RequestedBy string    `json:"requested_by"`
 	OnBehalfOf  string    `json:"on_behalf_of"`
 	QueuedAt    time.Time `json:"queued_at"`
+	SetID       string    `json:"set_id,omitempty"`
 }
 
 // Member 是房间成员。
@@ -113,6 +114,64 @@ type Snapshot struct {
 	Votes      Votes         `json:"votes"`
 	Online     []string      `json:"online"`
 	History    []HistoryItem `json:"history"`
+	// DJs 是当前有效的 DJ；QueueVersion 是队列指纹（旧版服务端没有这两项）。
+	DJs          []DJGrant `json:"djs"`
+	QueueVersion string    `json:"queue_version"`
+}
+
+// DJGrant 是一次 DJ 授权。
+type DJGrant struct {
+	UserID     string    `json:"user_id"`
+	GrantedBy  string    `json:"granted_by"`
+	Since      time.Time `json:"since"`
+	Until      time.Time `json:"until"`
+	MaxPending int       `json:"max_pending"`
+}
+
+// BatchOp 是 POST /v1/rooms/{room_id}/queue/batch 的一条操作。
+type BatchOp struct {
+	Op         string   `json:"op"`
+	URL        string   `json:"url,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	TrackID    string   `json:"track_id,omitempty"`
+	OnBehalfOf string   `json:"on_behalf_of,omitempty"`
+	Set        string   `json:"set,omitempty"`
+	EntryID    string   `json:"entry_id,omitempty"`
+	EntryIDs   []string `json:"entry_ids,omitempty"`
+	Position   *int     `json:"position,omitempty"`
+}
+
+// BatchRequest 是批量编辑队列的请求体。
+type BatchRequest struct {
+	Ops            []BatchOp `json:"ops"`
+	IfQueueVersion string    `json:"if_queue_version,omitempty"`
+	DryRun         bool      `json:"dry_run,omitempty"`
+}
+
+// BatchOpResult 是一条操作的结果。
+type BatchOpResult struct {
+	Index int       `json:"index"`
+	Op    string    `json:"op"`
+	OK    bool      `json:"ok"`
+	Entry *Entry    `json:"entry,omitempty"`
+	Error *APIError `json:"error,omitempty"`
+}
+
+// BatchResult 是批量编辑的结果；被整批拒绝时 Applied=false，Results 里有失败原因。
+type BatchResult struct {
+	Applied      bool            `json:"applied"`
+	DryRun       bool            `json:"dry_run"`
+	Results      []BatchOpResult `json:"results"`
+	Queue        []*Entry        `json:"queue"`
+	QueueVersion string          `json:"queue_version"`
+	Playback     Playback        `json:"playback"`
+}
+
+// SearchBatchResult 是批量搜索里一个关键词的结果。
+type SearchBatchResult struct {
+	Query  string    `json:"query"`
+	Tracks []Track   `json:"tracks"`
+	Error  *APIError `json:"error,omitempty"`
 }
 
 // EnqueueRequest 是 POST /v1/rooms/{room_id}/queue 的请求体。

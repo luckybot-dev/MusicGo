@@ -75,6 +75,7 @@ func (r *Room) Kick(a Actor, targetID string, now time.Time) ([]Event, error) {
 	}
 	// 被踢者的投票不再计入
 	delete(r.Votes, targetID)
+	delete(r.DJs, targetID)
 	removed := []string{}
 	q := r.Queue[:0]
 	for _, e := range r.Queue {

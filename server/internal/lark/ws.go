@@ -48,6 +48,7 @@ func NewRunner(cfg Config, bot *Bot) *Runner {
 		if accepted && msg.SenderType == "bot" && r.isSelf(msg.OpenID) {
 			accepted, reason = false, "self"
 		}
+		msg.Mentions, msg.mentionIDs = r.dropSelfMentions(msg)
 		switch {
 		case !accepted && reason == "unsupported":
 			// @ 到机器人但消息类型不支持 → 回一句说明，不能没反应；
@@ -168,6 +169,23 @@ func (r *Runner) learnSelf() {
 	r.bot.log.Info("lark self identified", "open_id", openIDSuffix(openID), "bot_name", name)
 }
 
+// dropSelfMentions 去掉 @ 本机器人的那一项（名字与 open_id 两个切片保持对齐）。
+func (r *Runner) dropSelfMentions(msg GroupMessage) ([]string, []string) {
+	var names, ids []string
+	for i, name := range msg.Mentions {
+		id := ""
+		if i < len(msg.mentionIDs) {
+			id = msg.mentionIDs[i]
+		}
+		if r.isSelf(id) {
+			continue
+		}
+		names = append(names, name)
+		ids = append(ids, id)
+	}
+	return names, ids
+}
+
 func (r *Runner) isSelf(openID string) bool {
 	r.selfMu.Lock()
 	defer r.selfMu.Unlock()
@@ -281,6 +299,16 @@ func normalizeMessage(event *larkim.P2MessageReceiveV1) (GroupMessage, string, b
 		text = postText(deref(msg.Content))
 	default:
 		return out, msgType, false, "unsupported"
+	}
+	for _, mt := range msg.Mentions {
+		if mt != nil && mt.Name != nil && strings.TrimSpace(*mt.Name) != "" {
+			id := ""
+			if mt.Id != nil {
+				id = deref(mt.Id.OpenId)
+			}
+			out.Mentions = append(out.Mentions, strings.TrimSpace(*mt.Name))
+			out.mentionIDs = append(out.mentionIDs, id)
+		}
 	}
 	// 清洗：去零宽字符、剥离 @_user_N 占位、规范化空白
 	text = invisibleRe.ReplaceAllString(text, "")
