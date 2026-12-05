@@ -17,6 +17,8 @@ cd "$root/android"
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell pm clear "$package" >/dev/null
+# 慢的模拟器上系统应用会弹「没有响应」，挡住界面。
+adb shell settings put global hide_error_dialogs 1
 adb shell rm -rf /sdcard/Download/musicgo-shots
 
 # am instrument 失败时也返回 0，要看输出。链接里有 # 和 &，要再加一层引号。

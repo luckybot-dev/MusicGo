@@ -141,10 +141,18 @@ class ListenTogetherTest {
     private fun id(tag: String): BySelector = By.res(tag)
 
     private fun find(selector: BySelector): UiObject2 {
-        val found = device.wait(Until.findObject(selector), TIMEOUT)
+        var found = device.wait(Until.findObject(selector), TIMEOUT)
+        if (found == null && dismissNotResponding()) found = device.wait(Until.findObject(selector), TIMEOUT)
         if (found == null) capture("failure")
         assertNotNull("找不到 $selector", found)
         return found
+    }
+
+    /** CI 的模拟器很慢，系统应用会弹「没有响应」，挡住界面。点「等待」关掉。 */
+    private fun dismissNotResponding(): Boolean {
+        if (!device.hasObject(By.textContains("isn't responding"))) return false
+        device.findObject(By.text("Wait"))?.click()
+        return device.wait(Until.gone(By.textContains("isn't responding")), TIMEOUT)
     }
 
     private fun gone(selector: BySelector) = assertTrue("还在 $selector", device.wait(Until.gone(selector), TIMEOUT))
