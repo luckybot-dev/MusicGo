@@ -58,7 +58,9 @@ final class MusicGoUITests: XCTestCase {
         app.buttons["toggle-pause"].tap()
         waitForPlayer("正在本机播放", in: app)
 
-        app.buttons["skip"].tap()
+        // 房主也能举手投票；只有一个人在听，一票就切。
+        XCTAssertTrue(app.buttons["skip"].exists)
+        app.buttons["vote-skip"].tap()
         expectation(for: NSPredicate(format: "label == %@", "second 1"), evaluatedWith: title)
         waitForExpectations(timeout: 10)
         waitForPlayer("正在本机播放", in: app)
