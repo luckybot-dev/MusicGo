@@ -16,6 +16,8 @@ final class MusicGoUITests: XCTestCase {
         field.typeText("not a link\n")
         XCTAssertTrue(app.staticTexts["这不是网页链接，请粘贴以 https:// 开头的完整链接"].waitForExistence(timeout: 10))
         capture("1-login")
+        // 提交后键盘收起了，要重新点一下。
+        field.tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + link + "\n")
 
         XCTAssertTrue(app.staticTexts["现在没有在放歌"].waitForExistence(timeout: 20))

@@ -50,11 +50,14 @@ jobs:
           xcodebuild -version
           xcodebuild build-for-testing -quiet -project ios/MusicGo.xcodeproj -scheme MusicGo \
             -destination "id=$DEVICE"
+      - name: 启动测试服务端
+        run: echo "TEST_RUNNER_MUSICGO_LINK=$(ios/scripts/test-server.sh "$RUNNER_TEMP/server")" >> "$GITHUB_ENV"
+      - name: 启动模拟器
+        run: xcrun simctl bootstatus "$DEVICE" -b
       - name: 界面测试
         id: ui
         run: |
-          link="$(ios/scripts/test-server.sh "$RUNNER_TEMP/server")"
-          TEST_RUNNER_MUSICGO_LINK="$link" xcodebuild test-without-building \
+          xcodebuild test-without-building \
             -project ios/MusicGo.xcodeproj -scheme MusicGo -destination "id=$DEVICE" \
             -resultBundlePath "$RUNNER_TEMP/result.xcresult"
       - name: 取出截图
