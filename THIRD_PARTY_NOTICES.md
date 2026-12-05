@@ -8,6 +8,8 @@ MusicGo 以 [GNU AGPL-3.0](LICENSE) 发布。它包含或改写了下面这些�
 | [mygoify](https://github.com/aronnaxlin/mygoify)（fork 自 `egoist/mygo-cloudmusic`） | AGPL-3.0 | 歌词，[`server/internal/lyrics`](server/internal/lyrics/NOTICE.md)；网页底幕的暗角样式 |
 | [Lyricify Lyrics Helper](https://github.com/WXRIW/Lyricify-Lyrics-Helper) | Apache-2.0 | 网易云 EAPI 签名算法 |
 | [metadata-filter](https://github.com/web-scrobbler/metadata-filter) | MIT | 标题清理规则 |
+| [AppleMusicStylePlayer](https://github.com/f728743/AppleMusicStylePlayer) | MIT | iOS 播放页，[`ios/App/Player`](ios/App/Player/NOTICE.md) |
+| [Cassette](https://github.com/CassetteLab/cassette) | MPL-2.0 | iOS 歌词页，[`ios/App/Player`](ios/App/Player/NOTICE.md) |
 
 所用的提交、改动和许可全文见各目录的 `NOTICE.md`。
 

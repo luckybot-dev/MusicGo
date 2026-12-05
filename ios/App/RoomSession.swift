@@ -46,6 +46,11 @@ final class RoomSession {
         await perform { try await paused ? self.client.resume() : self.client.pause() }
     }
 
+    func seek(to position: TimeInterval) async {
+        guard canControl, let entry = room?.playback.entry else { return }
+        await perform { try await self.client.seek(entry.id, to: position) }
+    }
+
     func skip() async {
         guard let entry = room?.playback.entry else { return }
         let direct = canSkip

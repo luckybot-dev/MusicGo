@@ -23,15 +23,26 @@ final class MusicGoUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["现在没有在放歌"].waitForExistence(timeout: 20))
 
         order("first", in: app)
+        let mini = app.buttons["mini-player"]
+        XCTAssertTrue(mini.waitForExistence(timeout: 10))
+        XCTAssertEqual(mini.label, "first 1")
+        order("second", in: app)
+        XCTAssertTrue(app.staticTexts["second 1"].waitForExistence(timeout: 10))
+        capture("3-room")
+
+        mini.tap()
         let title = app.staticTexts["now-playing-title"]
         XCTAssertTrue(title.waitForExistence(timeout: 10))
         XCTAssertEqual(title.label, "first 1")
         waitForPlayer("正在本机播放", in: app)
-        capture("3-playing")
+        capture("4-player")
 
-        order("second", in: app)
-        XCTAssertTrue(app.staticTexts["second 1"].waitForExistence(timeout: 10))
-        capture("4-queue")
+        app.buttons["show-lyrics"].tap()
+        let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "一起听歌")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        capture("5-lyrics")
+        app.buttons["show-queue"].tap()
+        XCTAssertTrue(app.staticTexts["待播 1 首"].waitForExistence(timeout: 10))
 
         app.buttons["toggle-pause"].tap()
         waitForPlayer("已暂停", in: app)
@@ -42,11 +53,14 @@ final class MusicGoUITests: XCTestCase {
         expectation(for: NSPredicate(format: "label == %@", "second 1"), evaluatedWith: title)
         waitForExpectations(timeout: 10)
         waitForPlayer("正在本机播放", in: app)
+        app.buttons["close-player"].tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 10))
 
         // 重新打开后仍是登录状态。
         app.terminate()
         app.launch()
-        XCTAssertTrue(title.waitForExistence(timeout: 20))
+        XCTAssertTrue(mini.waitForExistence(timeout: 20))
+        mini.tap()
         waitForPlayer("正在本机播放", in: app)
     }
 

@@ -12,3 +12,19 @@ export function search({ query }) {
 export function stream() {
   return { url: 'file://__TONE__', type: 'wav' }
 }
+
+// 每 4 秒一行，每行两个词。
+export function lyrics() {
+  const lines = Array.from({ length: 30 }, (_, i) => {
+    const start = i * 4000
+    return {
+      start,
+      end: start + 4000,
+      words: [
+        { start, end: start + 2000, text: `第 ${i + 1} 行` },
+        { start: start + 2000, end: start + 4000, text: '，一起听歌' },
+      ],
+    }
+  })
+  return { lines }
+}

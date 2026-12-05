@@ -1,6 +1,6 @@
 # MusicGo iOS 客户端
 
-最小可用版：登录、跟着房间一起听、看队列、搜索点歌、暂停和切歌。需要 iOS 17 或更高版本。
+最小可用版：登录、跟着房间一起听、看歌词和队列、搜索点歌、暂停、切歌和调进度。需要 iOS 18 或更高版本。
 
 ## 使用
 
@@ -22,7 +22,7 @@ cd ios && xcodegen && open MusicGo.xcodeproj
 | 目录 | 内容 |
 |---|---|
 | `MusicGoKit/` | 接口、数据结构、链接解析、进度推算。Linux 上也能 `swift test` |
-| `App/` | SwiftUI 界面、实时连接、播放 |
+| `App/` | SwiftUI 界面、实时连接、播放。播放页和歌词改写自开源项目，见 [NOTICE](App/Player/NOTICE.md) |
 | `UITests/` | 对着真实服务端走完整流程的界面测试 |
 | `scripts/test-server.sh` | 启动界面测试用的服务端，音源是 `testplugin/` 里的纯音 |
 

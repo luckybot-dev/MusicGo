@@ -84,6 +84,10 @@ public struct APIClient: Sendable {
         return response.tracks
     }
 
+    public func lyrics(_ entryID: String) async throws -> Lyrics {
+        try await get("\(roomPath)/lyrics", query: ["entry_id": entryID])
+    }
+
     // MARK: 点歌与播放
 
     @discardableResult
@@ -110,6 +114,15 @@ public struct APIClient: Sendable {
 
     public func voteSkip(_ entryID: String) async throws -> VoteResult {
         try await post("\(roomPath)/playback/vote-skip", ["entry_id": entryID])
+    }
+
+    /// 房主和管理员能调整整个房间的进度。
+    public func seek(_ entryID: String, to position: TimeInterval) async throws {
+        struct Body: Encodable {
+            let entry_id: String
+            let position_sec: Double
+        }
+        let _: Ignored = try await post("\(roomPath)/playback/seek", Body(entry_id: entryID, position_sec: position))
     }
 
     public func pause() async throws { try await act("pause", [:]) }
@@ -154,7 +167,7 @@ public struct APIClient: Sendable {
         try await send(request(path, query: query))
     }
 
-    private func post<T: Decodable>(_ path: String, _ body: [String: String]) async throws -> T {
+    private func post<T: Decodable>(_ path: String, _ body: some Encodable) async throws -> T {
         var request = request(path)
         request.httpMethod = "POST"
         request.httpBody = try JSONEncoder().encode(body)

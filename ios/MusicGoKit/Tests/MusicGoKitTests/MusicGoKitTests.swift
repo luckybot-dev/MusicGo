@@ -113,3 +113,37 @@ import Testing
         #expect(client.webSocketRequest().url?.absoluteString == "wss://musicgo.example.com/v1/rooms/r_1/ws")
     }
 }
+
+@Suite struct LyricsTests {
+    static let found = """
+        {"entry_id":"e_1","status":"found","source":"netease","lines":[
+        {"at_ms":1000,"end_ms":3000,"text":"春日影","translation":"春日之影","timed":true,
+         "words":[{"text":"春","start_ms":1000,"end_ms":1500},{"text":"日影","start_ms":1500,"end_ms":3000}]},
+        {"at_ms":4000,"end_ms":6000,"text":"hello world","translation":"","timed":true,
+         "words":[{"text":"hello","start_ms":4000,"end_ms":5000},{"text":"world","start_ms":5000,"end_ms":6000}]}]}
+        """
+
+    @Test func followsThePosition() throws {
+        let lyrics = try JSON.decoder.decode(Lyrics.self, from: Data(Self.found.utf8))
+        #expect(lyrics.isSynced)
+        #expect(lyrics.lineIndex(at: 0.5) == nil)
+        #expect(lyrics.lineIndex(at: 1) == 0)
+        #expect(lyrics.lineIndex(at: 3.5) == 0)
+        #expect(lyrics.lineIndex(at: 99) == 1)
+    }
+
+    @Test func highlightsSungWords() throws {
+        let lines = try JSON.decoder.decode(Lyrics.self, from: Data(Self.found.utf8)).lines
+        #expect(lines[0].sungPrefix(at: 0.5) == "")
+        #expect(lines[0].sungPrefix(at: 1.2) == "春")
+        #expect(lines[0].sungPrefix(at: 2) == "春日影")
+        // 逐字内容拼不回原文时整行高亮，不能丢字。
+        #expect(lines[1].sungPrefix(at: 4.5) == "hello world")
+    }
+
+    @Test func missing() throws {
+        let text = #"{"entry_id":"e_1","status":"unavailable","source":"","lines":[]}"#
+        let lyrics = try JSON.decoder.decode(Lyrics.self, from: Data(text.utf8))
+        #expect(lyrics.status == .unavailable && !lyrics.isSynced && lyrics.lineIndex(at: 5) == nil)
+    }
+}
