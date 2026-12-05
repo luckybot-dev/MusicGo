@@ -24,7 +24,7 @@ scripts/ui-test.sh                              # 界面测试，需要开着模
 ./gradlew :app:assembleRelease                  # 发布版
 ```
 
-发布版的签名读取环境变量 `MUSICGO_KEYSTORE`、`MUSICGO_KEYSTORE_PASSWORD`、`MUSICGO_KEY_ALIAS` 和 `MUSICGO_KEY_PASSWORD`；没设 `MUSICGO_KEYSTORE` 时用调试密钥，只适合自己安装。
+正式版本由 GitHub Release 发布（见根目录 README），用仓库密钥 `MUSICGO_KEYSTORE_BASE64` 等签名，每个版本必须用同一把密钥，否则无法覆盖安装。本地编译发布版时，签名读取环境变量 `MUSICGO_KEYSTORE`、`MUSICGO_KEYSTORE_PASSWORD`、`MUSICGO_KEY_ALIAS` 和 `MUSICGO_KEY_PASSWORD`；没设 `MUSICGO_KEYSTORE` 时用调试密钥，只适合自己安装。
 
 | 目录（`app/src/main/java/dev/luckybot/musicgo/`） | 内容 |
 |---|---|

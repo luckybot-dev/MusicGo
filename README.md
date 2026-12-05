@@ -79,6 +79,8 @@ make release VERSION=v1.0.0
 
 所有 Go 代码都以 `CGO_ENABLED=0` 编译。
 
+推送 `v1.2.3` 这样的 tag，`.github/workflows/release.yml` 会编译 iOS 和 Android 客户端，发布到 GitHub Release：不签名的 ipa，以及能直接安装的 APK。两个 App 的版本号都取自 tag。
+
 ## 目前的限制
 
 - 网页版不支持锁屏播放，锁屏听歌请用 iOS 或 Android 客户端。

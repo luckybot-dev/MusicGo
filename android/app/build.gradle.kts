@@ -14,8 +14,9 @@ android {
         applicationId = "dev.luckybot.musicgo"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        // 发布时由 tag 决定，见 .github/workflows/release.yml。
+        versionCode = providers.gradleProperty("musicgo.versionCode").orNull?.toInt() ?: 1
+        versionName = providers.gradleProperty("musicgo.versionName").orNull ?: "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
