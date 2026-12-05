@@ -64,7 +64,7 @@ final class MusicGoUITests: XCTestCase {
     }
 
     private func waitForPlayer(_ text: String, in app: XCUIApplication) {
-        let state = app.descendants(matching: .any)["player-state"].firstMatch
+        let state = app.staticTexts["player-state"]
         let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", text), object: state)
         let result = XCTWaiter.wait(for: [done], timeout: 30)
         XCTAssertEqual(result, .completed, "播放状态是「\(state.exists ? state.label : "无")」，应为「\(text)」")

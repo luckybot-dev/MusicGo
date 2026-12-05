@@ -192,7 +192,7 @@ struct CoverView: View {
 
     var body: some View {
         // 先占住方形，图片再大也只能填满它。
-        Color(.secondarySystemFill)
+        Color(.systemGray5)
             .overlay {
                 AsyncImage(url: url) { image in
                     image.resizable().scaledToFill()
