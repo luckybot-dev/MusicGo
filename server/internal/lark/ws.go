@@ -48,7 +48,7 @@ func NewRunner(cfg Config, bot *Bot) *Runner {
 		if accepted && msg.SenderType == "bot" && r.isSelf(msg.OpenID) {
 			accepted, reason = false, "self"
 		}
-		msg.Mentions = r.dropSelfMentions(msg)
+		msg.Mentions, msg.mentionIDs = r.dropSelfMentions(msg)
 		switch {
 		case !accepted && reason == "unsupported":
 			// @ 到机器人但消息类型不支持 → 回一句说明，不能没反应；
@@ -169,16 +169,21 @@ func (r *Runner) learnSelf() {
 	r.bot.log.Info("lark self identified", "open_id", openIDSuffix(openID), "bot_name", name)
 }
 
-// dropSelfMentions 去掉 @ 本机器人的那一项。
-func (r *Runner) dropSelfMentions(msg GroupMessage) []string {
-	var out []string
+// dropSelfMentions 去掉 @ 本机器人的那一项（名字与 open_id 两个切片保持对齐）。
+func (r *Runner) dropSelfMentions(msg GroupMessage) ([]string, []string) {
+	var names, ids []string
 	for i, name := range msg.Mentions {
-		if i < len(msg.mentionIDs) && r.isSelf(msg.mentionIDs[i]) {
+		id := ""
+		if i < len(msg.mentionIDs) {
+			id = msg.mentionIDs[i]
+		}
+		if r.isSelf(id) {
 			continue
 		}
-		out = append(out, name)
+		names = append(names, name)
+		ids = append(ids, id)
 	}
-	return out
+	return names, ids
 }
 
 func (r *Runner) isSelf(openID string) bool {

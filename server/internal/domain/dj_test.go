@@ -12,7 +12,7 @@ func addOp(id, set string) BatchOp {
 
 func grantDJ(t *testing.T, r *Room, clk *fakeClock, userID string, d time.Duration) {
 	t.Helper()
-	if _, _, err := r.GrantDJ(actorOf(r, "u_alice"), userID, d, 0, clk.Now()); err != nil {
+	if _, _, err := r.GrantDJ(actorOf(r, "u_alice"), userID, d, 0, false, clk.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -36,13 +36,13 @@ func mustBatch(t *testing.T, r *Room, clk *fakeClock, userID string, ops ...Batc
 
 func TestDJGrantPermissionsAndExpiry(t *testing.T) {
 	r, clk := mkRoom(t)
-	if _, _, err := r.GrantDJ(actorOf(r, "u_carol"), "u_bot", time.Hour, 0, clk.Now()); err == nil {
+	if _, _, err := r.GrantDJ(actorOf(r, "u_carol"), "u_bot", time.Hour, 0, false, clk.Now()); err == nil {
 		t.Fatal("普通成员不能指定 DJ")
 	}
-	if _, _, err := r.GrantDJ(actorOf(r, "u_alice"), "u_zoe", time.Hour, 0, clk.Now()); err == nil {
+	if _, _, err := r.GrantDJ(actorOf(r, "u_alice"), "u_zoe", time.Hour, 0, false, clk.Now()); err == nil {
 		t.Fatal("非成员不能当 DJ")
 	}
-	if _, _, err := r.GrantDJ(actorOf(r, "u_alice"), "u_bot", 100*time.Hour, 0, clk.Now()); err == nil {
+	if _, _, err := r.GrantDJ(actorOf(r, "u_alice"), "u_bot", 100*time.Hour, 0, false, clk.Now()); err == nil {
 		t.Fatal("超过 72 小时应拒绝")
 	}
 	grantDJ(t, r, clk, "u_bot", time.Hour)
@@ -244,5 +244,32 @@ func TestSetLengthCap(t *testing.T) {
 	out, _, _ := r.ApplyBatch(actorOf(r, "u_bot"), ops, "", false, clk.Now())
 	if out.Applied || out.Results[MaxSetLen].Err == nil {
 		t.Fatal("段落超长应失败")
+	}
+}
+
+func TestDJHandoverAndCoDJ(t *testing.T) {
+	r, clk := mkRoom(t)
+	grantDJ(t, r, clk, "u_bot", time.Hour)
+	// 默认交接：u_bot 下台，reason=handover
+	_, evts, err := r.GrantDJ(actorOf(r, "u_alice"), "u_carol", time.Hour, 0, false, clk.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ActiveDJ("u_bot", clk.Now()) != nil || r.ActiveDJ("u_carol", clk.Now()) == nil {
+		t.Fatal("应交接给 carol")
+	}
+	if len(evts) != 2 || evts[0].Type != "dj_ended" || evts[0].Payload["reason"] != "handover" || evts[0].Payload["to"] != "u_carol" {
+		t.Fatalf("应先发 dj_ended(handover): %+v", evts)
+	}
+	// 续期自己不算交接
+	if _, evts, _ := r.GrantDJ(actorOf(r, "u_alice"), "u_carol", 2*time.Hour, 0, false, clk.Now()); len(evts) != 1 {
+		t.Fatalf("续期不应让别人下台: %+v", evts)
+	}
+	// 同时值班
+	if _, _, err := r.GrantDJ(actorOf(r, "u_alice"), "u_bot", time.Hour, 0, true, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.ActiveDJs(clk.Now())) != 2 {
+		t.Fatal("co_dj 应两人同时值班")
 	}
 }

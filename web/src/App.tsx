@@ -1707,10 +1707,10 @@ export function App() {
                     throw new Error(formatApiErrorMessage(err))
                   }
                 }}
-                onGrantDJ={async (uid, minutes) => {
+                onGrantDJ={async (uid, minutes, coDJ) => {
                   if (!api || !roomId) return
                   try {
-                    await api.grantDJ(roomId, uid, minutes)
+                    await api.grantDJ(roomId, uid, minutes, coDJ)
                   } catch (err) {
                     throw new Error(formatApiErrorMessage(err))
                   }

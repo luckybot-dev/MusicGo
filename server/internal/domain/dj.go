@@ -55,8 +55,9 @@ func (r *Room) ActiveDJs(now time.Time) []DJGrant {
 }
 
 // GrantDJ 授权 DJ（owner/admin）。已是 DJ 时覆盖为新的时长与上限（用于延长）。
-// maxPending 为 0 时用默认值。
-func (r *Room) GrantDJ(a Actor, targetID string, d time.Duration, maxPending int, now time.Time) (*DJGrant, []Event, error) {
+// maxPending 为 0 时用默认值。默认是交接：其他正在值班的 DJ 下台（reason=handover），
+// 他们排好的段落照常播完；coDJ 为 true 时与现任 DJ 同时值班。
+func (r *Room) GrantDJ(a Actor, targetID string, d time.Duration, maxPending int, coDJ bool, now time.Time) (*DJGrant, []Event, error) {
 	if !a.IsAdmin() {
 		return nil, nil, Errf(CodeForbidden, "只有 owner/admin 可以指定 DJ")
 	}
@@ -75,14 +76,27 @@ func (r *Room) GrantDJ(a Actor, targetID string, d time.Duration, maxPending int
 	if r.DJs == nil {
 		r.DJs = map[string]*DJGrant{}
 	}
+	var evts []Event
+	if !coDJ {
+		for _, cur := range r.ActiveDJs(now) {
+			if cur.UserID == targetID {
+				continue
+			}
+			delete(r.DJs, cur.UserID)
+			evts = append(evts, r.emit("dj_ended", map[string]any{
+				"user_id": cur.UserID, "by": a.UserID, "reason": "handover", "to": targetID,
+			}, now))
+		}
+	}
 	g := &DJGrant{UserID: targetID, GrantedBy: a.UserID, Since: now, Until: now.Add(d), MaxPending: maxPending}
 	if old := r.ActiveDJ(targetID, now); old != nil {
 		g.Since = old.Since // 延长不重置开始时间
 	}
 	r.DJs[targetID] = g
-	return g, []Event{r.emit("dj_granted", map[string]any{
-		"user_id": targetID, "by": a.UserID, "since": g.Since, "until": g.Until, "max_pending": g.MaxPending,
-	}, now)}, nil
+	evts = append(evts, r.emit("dj_granted", map[string]any{
+		"user_id": targetID, "by": a.UserID, "since": g.Since, "until": g.Until, "max_pending": g.MaxPending, "co_dj": coDJ,
+	}, now))
+	return g, evts, nil
 }
 
 // EndDJ 结束 DJ：owner/admin 可以撤销任何人，DJ 本人可以自己下台。

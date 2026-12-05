@@ -15,7 +15,9 @@ import (
 // DJ 指令：
 //
 //	DJ                     查看当前 DJ
-//	DJ <名字或@某人> [时长]  指定 DJ（仅房主/管理员），时长如 2小时、90分钟、1天，默认 2 小时
+//	DJ <名字/@/u_id> [时长]  指定 DJ（仅房主/管理员），时长如 2小时、90分钟、1天，默认 2 小时；
+//	                       已有人值班时是交接：现任 DJ 下台，段落照常播完
+//	DJ 加 <名字> [时长]      与现任 DJ 同时值班
 //	DJ 下台 [名字或@某人]    结束 DJ（不写名字表示自己下台；撤别人需房主/管理员）
 
 const djDefaultDuration = 2 * time.Hour
@@ -42,6 +44,14 @@ func parseDJDuration(s string) (time.Duration, bool) {
 	return time.Duration(n * float64(unit)), true
 }
 
+func isCoDJWord(s string) bool {
+	switch strings.ToLower(s) {
+	case "加", "添加", "增加", "add", "co":
+		return true
+	}
+	return false
+}
+
 func isDJEndWord(s string) bool {
 	switch strings.ToLower(s) {
 	case "下台", "结束", "撤销", "取消", "end", "stop", "off":
@@ -50,33 +60,82 @@ func isDJEndWord(s string) bool {
 	return false
 }
 
-// djTarget 在房间成员里找名字；mentions（消息里 @ 到的人名）优先。
-// 返回 user_id；找不到或重名时返回给用户看的说明。
-func djTarget(r *domain.Room, mentions []string, text string) (string, string) {
-	cands := append([]string{}, mentions...)
-	if text = strings.TrimSpace(strings.TrimPrefix(text, "@")); text != "" {
-		cands = append(cands, text)
-	}
-	for _, name := range cands {
-		var ids []string
-		for _, uid := range r.MemberOrder {
-			if m := r.Members[uid]; m != nil && strings.EqualFold(strings.TrimSpace(m.Name), strings.TrimSpace(name)) {
-				ids = append(ids, uid)
+// memberRef 是一次「指人」：@某人（带 open_id）或文本里写的名字 / user_id。
+type memberRef struct {
+	name   string
+	userID string // 由 open_id 或 u_ 前缀直接得到的 user_id
+}
+
+// mentionRefs 把消息里 @ 到的人转成 memberRef：open_id 能对上已注册用户的直接带上 user_id。
+func (b *Bot) mentionRefs(ctx context.Context, m GroupMessage) []memberRef {
+	refs := make([]memberRef, 0, len(m.Mentions))
+	for i, name := range m.Mentions {
+		ref := memberRef{name: name}
+		if i < len(m.mentionIDs) && m.mentionIDs[i] != "" {
+			if u, _ := b.st.UserByIdentity(ctx, "feishu", m.mentionIDs[i]); u != nil {
+				ref.userID = u.ID
 			}
 		}
-		switch len(ids) {
-		case 1:
-			return ids[0], ""
-		case 0:
-			continue
-		default:
-			return "", fmt.Sprintf("房间里有 %d 个成员叫「%s」，请在网页上指定 DJ", len(ids), name)
+		refs = append(refs, ref)
+	}
+	return refs
+}
+
+// membersNamed 返回名字匹配的成员 user_id（按入房顺序）。
+func membersNamed(r *domain.Room, name string) []string {
+	var ids []string
+	name = strings.TrimSpace(name)
+	for _, uid := range r.MemberOrder {
+		if m := r.Members[uid]; m != nil && strings.EqualFold(strings.TrimSpace(m.Name), name) {
+			ids = append(ids, uid)
 		}
 	}
-	if len(cands) == 0 {
-		return "", "请写上要当 DJ 的成员名字"
+	return ids
+}
+
+// relevantMentions 只保留指向房间成员的 @（去掉 @ 本机器人、@ 群里不在房间的人）。
+func relevantMentions(r *domain.Room, refs []memberRef) []memberRef {
+	var out []memberRef
+	for _, ref := range refs {
+		if (ref.userID != "" && r.Members[ref.userID] != nil) || len(membersNamed(r, ref.name)) > 0 {
+			out = append(out, ref)
+		}
 	}
-	return "", fmt.Sprintf("房间里没有叫「%s」的成员（对方要先在房间里点过歌或加入过房间）", cands[len(cands)-1])
+	return out
+}
+
+// pickMember 在房间成员里找要操作的人：@ 优先（open_id 精确匹配，其次名字），
+// 然后是文本里的 user_id 或名字。重名时返回说明，让用户改写 user_id。
+func pickMember(r *domain.Room, mentions []memberRef, text string) (string, string) {
+	refs := append([]memberRef{}, mentions...)
+	if text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "@")); text != "" {
+		ref := memberRef{name: text}
+		if strings.HasPrefix(text, "u_") {
+			ref.userID = text
+		}
+		refs = append(refs, ref)
+	}
+	if len(refs) == 0 {
+		return "", "请写上成员名字、@ 对方，或写 user_id（u_ 开头）"
+	}
+	for _, ref := range refs {
+		if ref.userID != "" && r.Members[ref.userID] != nil {
+			return ref.userID, ""
+		}
+		switch ids := membersNamed(r, ref.name); len(ids) {
+		case 0:
+			continue
+		case 1:
+			return ids[0], ""
+		default:
+			return "", fmt.Sprintf("房间里有 %d 个成员叫「%s」（%s），请改写成 user_id", len(ids), ref.name, strings.Join(ids, "、"))
+		}
+	}
+	last := refs[len(refs)-1]
+	if last.userID != "" && last.name == last.userID {
+		return "", fmt.Sprintf("房间里没有 user_id 为 %s 的成员", last.userID)
+	}
+	return "", fmt.Sprintf("房间里没有叫「%s」的成员（对方要先在房间里点过歌或加入过房间）", last.name)
 }
 
 func (b *Bot) cmdDJ(ctx context.Context, m GroupMessage, roomID, rest string) {
@@ -95,15 +154,9 @@ func (b *Bot) cmdDJ(ctx context.Context, m GroupMessage, roomID, rest string) {
 	}
 
 	words := strings.Fields(rest)
-	// 本机器人的名字在不知道自己 open_id 时也可能混在 Mentions 里：只保留房间成员
-	var mentions []string
-	_ = b.rt.Read(roomID, func(r *domain.Room, _ server.Live) {
-		for _, name := range m.Mentions {
-			if id, _ := djTarget(r, []string{name}, ""); id != "" {
-				mentions = append(mentions, name)
-			}
-		}
-	})
+	refs := b.mentionRefs(ctx, m)
+	var mentions []memberRef
+	_ = b.rt.Read(roomID, func(r *domain.Room, _ server.Live) { mentions = relevantMentions(r, refs) })
 	// DJ：列出当前 DJ
 	if len(words) == 0 && len(mentions) == 0 {
 		var lines []string
@@ -133,6 +186,11 @@ func (b *Bot) cmdDJ(ctx context.Context, m GroupMessage, roomID, rest string) {
 	if end {
 		words = words[1:]
 	}
+	// DJ 加 <名字>：与现任 DJ 同时值班；默认是交接
+	coDJ := !end && len(words) > 0 && isCoDJWord(words[0])
+	if coDJ {
+		words = words[1:]
+	}
 	d := djDefaultDuration
 	if !end && len(words) > 0 {
 		if v, ok := parseDJDuration(words[len(words)-1]); ok {
@@ -147,7 +205,7 @@ func (b *Bot) cmdDJ(ctx context.Context, m GroupMessage, roomID, rest string) {
 	err := b.rt.Mutate(roomID, func(r *domain.Room, _ server.Live) ([]domain.Event, error) {
 		target := user.ID
 		if nameText != "" || len(mentions) > 0 || !end {
-			id, why := djTarget(r, mentions, nameText)
+			id, why := pickMember(r, mentions, nameText)
 			if id == "" {
 				targetErr = why
 				return nil, nil
@@ -159,7 +217,7 @@ func (b *Bot) cmdDJ(ctx context.Context, m GroupMessage, roomID, rest string) {
 		if end {
 			evts, err = r.EndDJ(r.Actor(user.ID), target, b.clock.Now())
 		} else {
-			_, evts, err = r.GrantDJ(r.Actor(user.ID), target, d, 0, b.clock.Now())
+			_, evts, err = r.GrantDJ(r.Actor(user.ID), target, d, 0, coDJ, b.clock.Now())
 		}
 		events = evts
 		return evts, err

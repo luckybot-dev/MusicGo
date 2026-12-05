@@ -290,10 +290,10 @@ export class MusicGoApiClient {
     )
   }
 
-  grantDJ(roomId: string, userId: string, durationMinutes: number): Promise<unknown> {
+  grantDJ(roomId: string, userId: string, durationMinutes: number, coDJ = false): Promise<unknown> {
     return this.request(`/v1/rooms/${encodeURIComponent(roomId)}/djs`, {
       method: 'POST',
-      body: { user_id: userId, duration_minutes: durationMinutes },
+      body: { user_id: userId, duration_minutes: durationMinutes, ...(coDJ ? { co_dj: true } : {}) },
     })
   }
 

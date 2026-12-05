@@ -163,6 +163,7 @@ func (a *App) handleGrantDJ(w http.ResponseWriter, r *http.Request, u *store.Use
 		UserID          string `json:"user_id"`
 		DurationMinutes int    `json:"duration_minutes"`
 		MaxPending      int    `json:"max_pending"`
+		CoDJ            bool   `json:"co_dj"`
 	}
 	if err := decodeBody(r, &req); err != nil {
 		writeDomainError(w, err)
@@ -174,7 +175,7 @@ func (a *App) handleGrantDJ(w http.ResponseWriter, r *http.Request, u *store.Use
 	}
 	var grant *domain.DJGrant
 	err := a.rt.Mutate(roomID(r), func(rd *domain.Room, live server.Live) ([]domain.Event, error) {
-		g, evts, err := rd.GrantDJ(actorOf(rd, u), req.UserID, time.Duration(req.DurationMinutes)*time.Minute, req.MaxPending, a.clock.Now())
+		g, evts, err := rd.GrantDJ(actorOf(rd, u), req.UserID, time.Duration(req.DurationMinutes)*time.Minute, req.MaxPending, req.CoDJ, a.clock.Now())
 		grant = g
 		return evts, err
 	})

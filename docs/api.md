@@ -113,7 +113,7 @@
 
 ### DJ 模式
 
-- `POST /v1/rooms/{room_id}/djs` `{ "user_id": "u_...", "duration_minutes": 120, "max_pending": 30 }`（owner/admin；时长 1 分钟到 72 小时；`max_pending` 可省略，默认 30，上限 100）→ `{ "dj": { "user_id", "granted_by", "since", "until", "max_pending" } }`。对已是 DJ 的人再调用一次就是改时长或上限。
+- `POST /v1/rooms/{room_id}/djs` `{ "user_id": "u_...", "duration_minutes": 120, "max_pending": 30, "co_dj": false }`（owner/admin；时长 1 分钟到 72 小时；`max_pending` 可省略，默认 30，上限 100）→ `{ "dj": { "user_id", "granted_by", "since", "until", "max_pending" } }`。对已是 DJ 的人再调用一次就是改时长或上限。已有别人在值班时默认是**交接**：现任 DJ 下台（`dj_ended`，`reason: "handover"`，`to` 是新 DJ），他们排好的段落照常播完；`co_dj: true` 表示与现任 DJ 同时值班。
 - `DELETE /v1/rooms/{room_id}/djs/{user_id}` → 204。owner/admin 可以撤销任何人，DJ 本人可以自己下台。
 - DJ 期间：待播上限取 `max_pending` 与平时上限中较大的一个；批量编辑一批最多 50 条（平时 20 条）；`add` 可以写 `set` 编排段落（一段最多 12 首）。到期由服务端自动结束（事件 `dj_ended`，`reason: "expired"`），已排好的段落照常播完、仍受保护。
 - 当前 DJ 在快照的 `djs` 里。
@@ -302,8 +302,8 @@
 | `track_enqueued` | `entry`（完整条目对象） |
 | `entry_retracted` | `entry_id`, `by`, `reason`("retract"\|"kicked"), `track` |
 | `queue_reordered` | owner/admin 调整：`entry_id`, `from`, `to`；重排自己的歌：`by`, `entry_ids`, `reason`("reorder_own")，客户端收到后拉快照 |
-| `dj_granted` | `user_id`, `by`, `since`, `until`, `max_pending` |
-| `dj_ended` | `user_id`, `by`, `reason`("revoked"\|"resigned"\|"expired") |
+| `dj_granted` | `user_id`, `by`, `since`, `until`, `max_pending`, `co_dj` |
+| `dj_ended` | `user_id`, `by`, `reason`("revoked"\|"resigned"\|"expired"\|"handover"), `to`（交接时） |
 | `playback_started` | `entry_id`, `entry`（完整条目）, `track`, `requested_by`；投票已清零 |
 | `playback_paused` | `entry_id`, `by`, `position_sec` |
 | `playback_resumed` | `entry_id`, `by`, `position_sec` |

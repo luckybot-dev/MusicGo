@@ -31,7 +31,7 @@ interface RoomPaneProps {
   onKickMember: (userId: string) => Promise<void>
   onTransferOwner: (userId: string) => Promise<void>
   onUpdateSettings: (patch: Partial<RoomSettings> & { name?: string }) => Promise<void>
-  onGrantDJ: (userId: string, durationMinutes: number) => Promise<void>
+  onGrantDJ: (userId: string, durationMinutes: number, coDJ: boolean) => Promise<void>
   onEndDJ: (userId: string) => Promise<void>
   onClearCredentials: () => void
 }
@@ -79,6 +79,7 @@ export function RoomPane({
 }: RoomPaneProps) {
   const [djUserInput, setDjUserInput] = useState('')
   const [djMinutesInput, setDjMinutesInput] = useState(120)
+  const [djCoInput, setDjCoInput] = useState(false)
   const [nameInput, setNameInput] = useState(snapshot.name)
   const [voteRatioInput, setVoteRatioInput] = useState(String(snapshot.settings.vote_ratio))
   const [maxHumanInput, setMaxHumanInput] = useState(String(snapshot.settings.max_pending_human))
@@ -121,6 +122,9 @@ export function RoomPane({
   const djSet = new Set(djs.map((g) => g.user_id))
   const canAppointDJ = isPrivilegedRole(actor.role)
   const djCandidates = snapshot.members.filter((m) => !djSet.has(m.user_id))
+  const nameCounts = new Map<string, number>()
+  for (const m of snapshot.members) nameCounts.set(m.name, (nameCounts.get(m.name) ?? 0) + 1)
+  const dupNames = new Set([...nameCounts].filter(([, n]) => n > 1).map(([name]) => name))
   const canSeeInvite = canViewInviteCode(actor.role)
   const isOwner = canManageRoom(actor.role)
   const safeSourceUrl = sanitizeSourceUrl(sourceUrl ?? snapshot.source_url ?? 'https://github.com/luckybot-dev/MusicGo')
@@ -312,7 +316,11 @@ export function RoomPane({
                   e.preventDefault()
                   const uid = djUserInput || djCandidates[0].user_id
                   const name = memberMap.get(uid)?.name ?? uid
-                  void runAction(() => onGrantDJ(uid, djMinutesInput), `已指定 ${name} 当 DJ`)
+                  const handover = !djCoInput && djs.some((g) => g.user_id !== uid)
+                  void runAction(
+                    () => onGrantDJ(uid, djMinutesInput, djCoInput),
+                    handover ? `已交接给 ${name}` : `已指定 ${name} 当 DJ`,
+                  )
                 }}
               >
                 <div className="row-main dj-form-fields">
@@ -326,6 +334,7 @@ export function RoomPane({
                       <option key={m.user_id} value={m.user_id}>
                         {m.name}
                         {m.kind === 'agent' ? '（AI）' : ''}
+                        {dupNames.has(m.name) ? `（${m.user_id.slice(-4)}）` : ''}
                       </option>
                     ))}
                   </select>
@@ -341,10 +350,20 @@ export function RoomPane({
                       </option>
                     ))}
                   </select>
+                  {djs.length > 0 && (
+                    <label className="row-sub dj-co-label">
+                      <input
+                        type="checkbox"
+                        checked={djCoInput}
+                        onChange={(e) => setDjCoInput(e.target.checked)}
+                      />{' '}
+                      和现任 DJ 同时值班（不勾选则交接，现任 DJ 下台，已排段落照常播完）
+                    </label>
+                  )}
                 </div>
                 <div className="row-actions">
                   <button type="submit" className="secondary-btn" disabled={saving}>
-                    指定 DJ
+                    {djs.length > 0 && !djCoInput ? '交接' : '指定 DJ'}
                   </button>
                 </div>
               </form>

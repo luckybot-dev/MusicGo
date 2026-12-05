@@ -691,13 +691,13 @@ func renderNotify(b *Bot, roomID string, events []domain.Event) (string, int64, 
 	case idleSeen:
 		msg = prevLine("（未知曲目）")
 	case len(djEvents) > 0:
-		msg = djLine(&ctx, djEvents[len(djEvents)-1])
+		msg = djSummary(&ctx, djEvents)
 	default:
 		return "", toRev, false
 	}
 	// DJ 上下台和别的变化在同一窗口：附在主消息后面，不丢
 	if len(djEvents) > 0 && !strings.HasPrefix(msg, "[MusicGo] DJ ") {
-		msg += " | " + strings.TrimPrefix(djLine(&ctx, djEvents[len(djEvents)-1]), "[MusicGo] ")
+		msg += " | " + strings.TrimPrefix(djSummary(&ctx, djEvents), "[MusicGo] ")
 	}
 	// 附加期间动作（主消息本身是点歌类时不重复计）
 	if len(enqs) > 0 && !strings.Contains(msg, "点歌") {
@@ -750,6 +750,26 @@ func timeFromPayload(v any) (time.Time, bool) {
 }
 
 // djLine 渲染 DJ 上台/下台通知。
+// djSummary 渲染一批 DJ 事件：以最后一条为主；交接时在上台行里写明接替了谁。
+func djSummary(ctx *notifyCtx, evs []domain.Event) string {
+	last := evs[len(evs)-1]
+	msg := djLine(ctx, last)
+	if last.Type != "dj_granted" {
+		return msg
+	}
+	var from []string
+	for _, ev := range evs {
+		if ev.Type == "dj_ended" && strFromPayload(ev.Payload, "reason") == "handover" &&
+			strFromPayload(ev.Payload, "to") == strFromPayload(last.Payload, "user_id") {
+			from = append(from, ctx.operator(strFromPayload(ev.Payload, "user_id")))
+		}
+	}
+	if len(from) > 0 {
+		msg += " | 交接：接替 " + strings.Join(from, "、") + "，其已排好的段落照常播完"
+	}
+	return msg
+}
+
 func djLine(ctx *notifyCtx, ev domain.Event) string {
 	who := ctx.operator(strFromPayload(ev.Payload, "user_id"))
 	if ev.Type == "dj_granted" {
@@ -766,6 +786,8 @@ func djLine(ctx *notifyCtx, ev domain.Event) string {
 		reason = "时间到了"
 	case "resigned":
 		reason = "主动下台"
+	case "handover":
+		reason = "交接给 " + ctx.operator(strFromPayload(ev.Payload, "to"))
 	}
 	return fmt.Sprintf("[MusicGo] DJ 下台 | DJ：%s | 原因：%s | 说明：已排好的段落照常播完", who, reason)
 }

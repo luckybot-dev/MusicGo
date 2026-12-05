@@ -69,69 +69,69 @@ func NewServer(c *client.Client, opts Options) *mcp.Server {
 
 // register 注册 11 个聚焦工具；不增加踢人、改设置、建房等管理类工具。
 func (t *toolset) register(s *mcp.Server) {
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "list_rooms",
 		Description: "列出当前令牌所在的所有 MusicGo 房间，含房间 ID、名称、你的角色和播放状态。" +
 			"任何其他工具缺少 room_id 时，先调用本工具获取房间 ID。",
 	}, t.listRooms)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "get_now_playing",
 		Description: "查看房间和正在播放：房间名称、你的角色/用户类型/待播上限、当前播放状态与推算进度、" +
 			"点歌人和 on_behalf_of、是否本人所点，以及切歌票数与门槛。空闲时返回 idle。",
 	}, t.getNowPlaying)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "get_queue",
 		Description: "查看房间的待播队列（按播放顺序，不含正在播放的曲目）。返回每首的 entry_id、位置、" +
 			"点歌人、on_behalf_of 与 is_mine，以及你自己的待播数量和上限。撤回前先调用本工具确认 entry_id。",
 	}, t.getQueue)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "search_tracks",
 		Description: "按关键词搜索曲目。source 省略时用服务端的默认音源，结果里的 sources 列出所有可选音源；limit 默认 5、上限 25。" +
 			"选好结果后，把 source 和 source_id 作为 source+track_id 传给 enqueue_track。",
 	}, t.searchTracks)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "edit_queue",
 		Description: "批量编辑队列：一次提交多条 add / remove / reorder / move，全部成功才生效，任何一条失败整批都不生效并返回每条的原因。" +
 			"每条仍按单条规则执行：不能删或挪别人的歌，查重和待播上限照常。推荐流程：get_queue 拿 queue_version → dry_run 预演 → 带 if_queue_version 正式提交。" +
 			"DJ（get_now_playing 的 me.dj 非空）可以给 add 写 set，把几首歌编成段落：段落中间不会被别人插队，别人的歌排在段落之间。",
 	}, t.editQueue)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "enqueue_track",
 		Description: "点歌入队。用 url 或 source+track_id 指定曲目（二选一）；on_behalf_of 可选，" +
 			"用于标注“代某位用户点”，仅展示、不带来权限。房间空闲时立即开播，否则进入待播队列。" +
 			"重复点同一首会返回 duplicate_track；超过待播上限会返回 queue_limit_exceeded。",
 	}, t.enqueueTrack)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "retract_track",
 		Description: "撤回自己点的、尚未播放的歌曲。必须显式传 entry_id：先调用 get_queue，确认 is_mine=true 的条目，" +
 			"再把它的 entry_id 传进来。不能撤回正在播放的歌（请用 skip_track 或 vote_skip）。",
 	}, t.retractTrack)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "vote_skip",
 		Description: "对当前正在播放的曲目投切歌票。必须显式传 entry_id：先调用 get_now_playing 获取 playback.entry_id。" +
 			"达到门槛时服务端自动切歌。注意：agent 的票会被记录但不计入人类切歌门槛（counted=false）。",
 	}, t.voteSkip)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "skip_track",
 		Description: "直接切歌（不投票）。必须显式传 entry_id：先调用 get_now_playing 获取 playback.entry_id。" +
 			"受服务端权限约束：只有房间 owner/admin 或当前曲目的点歌人本人可以直接切；其他人请改用 vote_skip。",
 	}, t.skipTrack)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "pause_playback",
 		Description: "暂停房间播放。受服务端权限约束：只有房间 owner 或 admin 可以暂停；普通 member/agent 会被拒绝。" +
 			"调用前可用 get_now_playing 确认当前状态。",
 	}, t.pausePlayback)
 
-	mcp.AddTool(s, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name: "resume_playback",
 		Description: "继续房间播放。受服务端权限约束：只有房间 owner 或 admin 可以继续；普通 member/agent 会被拒绝。" +
 			"调用前可用 get_now_playing 确认当前状态。",
