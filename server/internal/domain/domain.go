@@ -148,6 +148,9 @@ type Entry struct {
 	RequestedBy string    `json:"requested_by"`
 	OnBehalfOf  string    `json:"on_behalf_of,omitempty"` // 仅展示，不带来任何权限
 	QueuedAt    time.Time `json:"queued_at"`
+	// SetID 非空表示属于 DJ 的一个段落（set）：同一段落的条目在队列里连续，
+	// 别人的点歌不会插进段落中间。
+	SetID string `json:"set_id,omitempty"`
 }
 
 type HistoryItem struct {
@@ -278,23 +281,24 @@ type VoteResult struct {
 
 // Room 是房间的全部持久状态。JSON 序列化后由 store 保存。
 type Room struct {
-	ID           string             `json:"id"`
-	Name         string             `json:"name"`
-	Revision     int64              `json:"revision"`
-	InviteCode   string             `json:"invite_code"`
-	CreatedAt    time.Time          `json:"created_at"`
-	Settings     Settings           `json:"settings"`
-	Members      map[string]*Member `json:"members"`
-	MemberOrder  []string           `json:"member_order"`
-	Queue        []*Entry           `json:"queue"` // pending，按播放顺序
-	Current      *Entry             `json:"current,omitempty"`
-	Status       string             `json:"status"`
-	BasePosition float64            `json:"base_position_sec"`
-	BaseAt       time.Time          `json:"base_at"` // paused 时为零值
-	StartedAt    time.Time          `json:"started_at"`
-	Votes        map[string]string  `json:"votes"` // voter → skip | unplayable
-	History      []HistoryItem      `json:"history"`
-	Bindings     []Binding          `json:"bindings"`
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	Revision     int64               `json:"revision"`
+	InviteCode   string              `json:"invite_code"`
+	CreatedAt    time.Time           `json:"created_at"`
+	Settings     Settings            `json:"settings"`
+	Members      map[string]*Member  `json:"members"`
+	MemberOrder  []string            `json:"member_order"`
+	Queue        []*Entry            `json:"queue"` // pending，按播放顺序
+	Current      *Entry              `json:"current,omitempty"`
+	Status       string              `json:"status"`
+	BasePosition float64             `json:"base_position_sec"`
+	BaseAt       time.Time           `json:"base_at"` // paused 时为零值
+	StartedAt    time.Time           `json:"started_at"`
+	Votes        map[string]string   `json:"votes"` // voter → skip | unplayable
+	History      []HistoryItem       `json:"history"`
+	Bindings     []Binding           `json:"bindings"`
+	DJs          map[string]*DJGrant `json:"djs,omitempty"` // user_id → DJ 授权（含可能已到期未清理的）
 }
 
 // CreateRoom 创建房间，创建者为 owner。revision 从 1（room_created）开始。
@@ -379,6 +383,15 @@ func (r *Room) NextAdvanceAt() (time.Time, bool) {
 	return r.BaseAt.Add(time.Duration(wait * float64(time.Second))), true
 }
 
+// NextWakeAt 返回调度器下一次需要调用 Tick 的时刻：自动切歌或 DJ 到期，取较早者。
+func (r *Room) NextWakeAt() (time.Time, bool) {
+	at, ok := r.NextAdvanceAt()
+	if dj, ok2 := r.nextDJExpiry(); ok2 && (!ok || dj.Before(at)) {
+		at, ok = dj, true
+	}
+	return at, ok
+}
+
 // VoteThreshold 计算切歌门槛：在线收听 human 数 × 比例，向上取整，至少 1。
 func VoteThreshold(onlineHumans int, ratio float64) int {
 	t := int(math.Ceil(ratio * float64(onlineHumans)))
@@ -425,5 +438,9 @@ func (r *Room) PlaybackView(now time.Time) PlaybackView {
 }
 
 func (r *Room) trackJSON(e *Entry) map[string]any {
-	return map[string]any{"id": e.ID, "track": e.Track, "requested_by": e.RequestedBy, "on_behalf_of": e.OnBehalfOf, "queued_at": e.QueuedAt}
+	m := map[string]any{"id": e.ID, "track": e.Track, "requested_by": e.RequestedBy, "on_behalf_of": e.OnBehalfOf, "queued_at": e.QueuedAt}
+	if e.SetID != "" {
+		m["set_id"] = e.SetID
+	}
+	return m
 }

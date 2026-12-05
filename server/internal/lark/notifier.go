@@ -390,7 +390,7 @@ func isNotifiable(ev domain.Event) bool {
 	switch ev.Type {
 	case "track_enqueued", "entry_retracted", "playback_started", "playback_paused",
 		"playback_resumed", "playback_skipped", "playback_advanced", "playback_completed",
-		"playback_idle", "member_kicked":
+		"playback_idle", "member_kicked", "dj_granted", "dj_ended":
 		return true
 	}
 	return false
@@ -547,6 +547,7 @@ func renderNotify(b *Bot, roomID string, events []domain.Event) (string, int64, 
 		retracted               []domain.Event
 		idleSeen                bool
 		kickedN                 int
+		djEvents                []domain.Event
 	)
 	for _, ev := range events {
 		switch ev.Type {
@@ -584,6 +585,8 @@ func renderNotify(b *Bot, roomID string, events []domain.Event) (string, int64, 
 			idleSeen = true
 		case "member_kicked":
 			kickedN += len(strSliceOf(ev.Payload["removed_entry_ids"]))
+		case "dj_granted", "dj_ended":
+			djEvents = append(djEvents, ev)
 		}
 	}
 	toRev := events[len(events)-1].Revision
@@ -660,8 +663,12 @@ func renderNotify(b *Bot, roomID string, events []domain.Event) (string, int64, 
 			req, _, _, _ := entryFromPayload(ev.Payload)
 			reqSet = append(reqSet, ctx.operator(req))
 		}
-		msg = fmt.Sprintf("[MusicGo] 批量点歌 | 数量：%d 首 | 曲目：%s | 操作者：%s | 正在播放：%s",
-			len(enqs), strings.Join(parts, "；"), strings.Join(dedupStr(reqSet), "、"), cleanNotifyLine(ctx.curTitle))
+		label := "批量点歌"
+		if allInSets(enqs) {
+			label = "DJ 段落入队" // 段落中间不会被插队
+		}
+		msg = fmt.Sprintf("[MusicGo] %s | 数量：%d 首 | 曲目：%s | 操作者：%s | 正在播放：%s",
+			label, len(enqs), strings.Join(parts, "；"), strings.Join(dedupStr(reqSet), "、"), cleanNotifyLine(ctx.curTitle))
 	case len(enqs) == 1:
 		req, onBehalf, title, artist := entryFromPayload(enqs[0].Payload)
 		title, artist = ctx.safe(title), ctx.safe(artist)
@@ -683,8 +690,14 @@ func renderNotify(b *Bot, roomID string, events []domain.Event) (string, int64, 
 		msg = fmt.Sprintf("[MusicGo] 点歌移出 | 数量：%d 首 | 说明：有成员退出房间，其待播点歌已一并移出", kickedN)
 	case idleSeen:
 		msg = prevLine("（未知曲目）")
+	case len(djEvents) > 0:
+		msg = djLine(&ctx, djEvents[len(djEvents)-1])
 	default:
 		return "", toRev, false
+	}
+	// DJ 上下台和别的变化在同一窗口：附在主消息后面，不丢
+	if len(djEvents) > 0 && !strings.HasPrefix(msg, "[MusicGo] DJ ") {
+		msg += " | " + strings.TrimPrefix(djLine(&ctx, djEvents[len(djEvents)-1]), "[MusicGo] ")
 	}
 	// 附加期间动作（主消息本身是点歌类时不重复计）
 	if len(enqs) > 0 && !strings.Contains(msg, "点歌") {
@@ -708,4 +721,51 @@ func dedupStr(in []string) []string {
 		}
 	}
 	return out
+}
+
+// allInSets 判断这批点歌是否全部属于 DJ 段落。
+func allInSets(enqs []domain.Event) bool {
+	for _, ev := range enqs {
+		m, _ := ev.Payload["entry"].(map[string]any)
+		if id, _ := m["set_id"].(string); id == "" {
+			return false
+		}
+	}
+	return len(enqs) > 0
+}
+
+// notifyZone 是通知里显示时刻用的时区（群成员在国内）。
+var notifyZone = time.FixedZone("UTC+8", 8*3600)
+
+func timeFromPayload(v any) (time.Time, bool) {
+	switch t := v.(type) {
+	case time.Time:
+		return t, true
+	case string:
+		if p, err := time.Parse(time.RFC3339Nano, t); err == nil {
+			return p, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// djLine 渲染 DJ 上台/下台通知。
+func djLine(ctx *notifyCtx, ev domain.Event) string {
+	who := ctx.operator(strFromPayload(ev.Payload, "user_id"))
+	if ev.Type == "dj_granted" {
+		until := ""
+		if t, ok := timeFromPayload(ev.Payload["until"]); ok {
+			until = " | 到 " + t.In(notifyZone).Format("01-02 15:04")
+		}
+		return fmt.Sprintf("[MusicGo] DJ 上台 | DJ：%s%s | 待播上限：%d 首 | 说明：DJ 编排的段落不会被插队，大家点的歌排在段落之间 | 操作者：%s",
+			who, until, numOf(ev.Payload["max_pending"]), ctx.operator(strFromPayload(ev.Payload, "by")))
+	}
+	reason := "被撤销"
+	switch strFromPayload(ev.Payload, "reason") {
+	case "expired":
+		reason = "时间到了"
+	case "resigned":
+		reason = "主动下台"
+	}
+	return fmt.Sprintf("[MusicGo] DJ 下台 | DJ：%s | 原因：%s | 说明：已排好的段落照常播完", who, reason)
 }

@@ -31,9 +31,9 @@ func statusFor(code string) int {
 		return http.StatusNotFound
 	case "invalid_request":
 		return http.StatusBadRequest
-	case "stale_entry", "duplicate_track", "idempotency_in_progress":
+	case "stale_entry", "stale_queue", "duplicate_track", "idempotency_in_progress":
 		return http.StatusConflict
-	case "queue_limit_exceeded", "unsupported_url", "not_embeddable", "content_blocked":
+	case "queue_limit_exceeded", "unsupported_url", "not_embeddable", "content_blocked", "batch_rejected":
 		return http.StatusUnprocessableEntity
 	case "rate_limited":
 		return http.StatusTooManyRequests
@@ -168,9 +168,12 @@ func (a *App) Routes() http.Handler {
 
 	mux.HandleFunc("POST /v1/rooms/{room_id}/queue", a.auth(a.handleEnqueue))
 	mux.HandleFunc("GET /v1/rooms/{room_id}/queue", a.auth(a.handleQueue))
+	mux.HandleFunc("POST /v1/rooms/{room_id}/queue/batch", a.auth(a.handleQueueBatch))
 	mux.HandleFunc("DELETE /v1/rooms/{room_id}/queue/{entry_id}", a.auth(a.handleRetract))
 	mux.HandleFunc("POST /v1/rooms/{room_id}/queue/{entry_id}/move", a.auth(a.handleMove))
 	mux.HandleFunc("GET /v1/rooms/{room_id}/history", a.auth(a.handleHistory))
+	mux.HandleFunc("POST /v1/rooms/{room_id}/djs", a.auth(a.handleGrantDJ))
+	mux.HandleFunc("DELETE /v1/rooms/{room_id}/djs/{user_id}", a.auth(a.handleEndDJ))
 
 	mux.HandleFunc("GET /v1/rooms/{room_id}/lyrics", a.auth(a.handleLyrics))
 	mux.HandleFunc("GET /v1/rooms/{room_id}/playback", a.auth(a.handlePlayback))
@@ -188,6 +191,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /v1/sources", a.auth(a.handleSources))
 	mux.HandleFunc("POST /v1/tracks/resolve", a.auth(a.handleResolveTrack))
 	mux.HandleFunc("GET /v1/tracks/search", a.auth(a.handleSearch))
+	mux.HandleFunc("POST /v1/tracks/search/batch", a.auth(a.handleSearchBatch))
 
 	mux.HandleFunc("GET /v1/rooms/{room_id}/ws", a.auth(a.handleWS))
 

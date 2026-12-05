@@ -199,6 +199,11 @@ func (r *Room) ReportCompleted(a Actor, entryID string, now time.Time) ([]Event,
 // Tick 由调度器周期调用：已知时长且到点（含宽限）则自动切下一首。
 // 返回的事件为空表示无事发生（不产生 revision）。
 func (r *Room) Tick(now time.Time) []Event {
+	evts := r.expireDJs(now)
+	return append(evts, r.tickPlayback(now)...)
+}
+
+func (r *Room) tickPlayback(now time.Time) []Event {
 	if r.Current == nil || r.Status != StatusPlaying {
 		return nil
 	}
