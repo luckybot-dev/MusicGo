@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  activeDJs,
   applySnapshot,
   applyWsEvent,
   calcResyncRetryMs,
@@ -277,4 +278,28 @@ test('member_name_changed and member_kind_changed update the member in place', (
   let state = applyWsEvent(base, 2, { type: 'member_name_changed', user_id: 'u_x', name: 'new' }, 0)
   state = applyWsEvent(state, 3, { type: 'member_kind_changed', user_id: 'u_x', kind: 'human' }, 0)
   expect(state.snapshot?.members[0]).toMatchObject({ kind: 'human', name: 'new', role: 'admin' })
+})
+
+test('dj_granted / dj_ended keep the DJ list current, and the batch reorder event forces a resync', () => {
+  const base = applySnapshot({
+    id: 'r_1',
+    revision: 1,
+    members: [],
+    online: [],
+    queue: [],
+    history: [],
+  } as unknown as RoomSnapshot)
+  const until = new Date(Date.now() + 3600_000).toISOString()
+  let state = applyWsEvent(
+    base,
+    2,
+    { type: 'dj_granted', user_id: 'u_dj', by: 'u_owner', since: '', until, max_pending: 30 },
+    0,
+  )
+  expect(activeDJs(state.snapshot, Date.now()).map((g) => g.user_id)).toEqual(['u_dj'])
+  expect(activeDJs(state.snapshot, Date.now() + 7200_000)).toEqual([])
+  state = applyWsEvent(state, 3, { type: 'dj_ended', user_id: 'u_dj', by: '', reason: 'expired' }, 0)
+  expect(state.snapshot?.djs).toEqual([])
+  state = applyWsEvent(state, 4, { type: 'queue_reordered', entry_ids: ['e_1', 'e_2'] }, 0)
+  expect(state.needsResync).toBe(true)
 })

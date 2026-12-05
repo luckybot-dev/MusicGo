@@ -243,6 +243,8 @@ describe('lyrics', () => {
       onKickMember: async () => {},
       onTransferOwner: async () => {},
       onUpdateSettings: async () => {},
+      onGrantDJ: async () => {},
+      onEndDJ: async () => {},
       onClearCredentials: () => {},
     }
 

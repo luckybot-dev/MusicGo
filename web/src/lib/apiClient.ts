@@ -290,6 +290,20 @@ export class MusicGoApiClient {
     )
   }
 
+  grantDJ(roomId: string, userId: string, durationMinutes: number): Promise<unknown> {
+    return this.request(`/v1/rooms/${encodeURIComponent(roomId)}/djs`, {
+      method: 'POST',
+      body: { user_id: userId, duration_minutes: durationMinutes },
+    })
+  }
+
+  endDJ(roomId: string, userId: string): Promise<unknown> {
+    return this.request(
+      `/v1/rooms/${encodeURIComponent(roomId)}/djs/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' },
+    )
+  }
+
   getHistory(roomId: string): Promise<{ items: HistoryItem[] }> {
     return this.request<{ items: HistoryItem[] }>(`/v1/rooms/${encodeURIComponent(roomId)}/history`)
   }
