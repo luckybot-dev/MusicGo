@@ -1,0 +1,7 @@
+{
+  "id": "tone",
+  "name": "测试音",
+  "version": "1.0.0",
+  "main": "index.js",
+  "playback": "stream"
+}

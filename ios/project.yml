@@ -1,0 +1,60 @@
+# 用 XcodeGen 生成 MusicGo.xcodeproj（不进仓库）：cd ios && xcodegen
+name: MusicGo
+options:
+  bundleIdPrefix: dev.luckybot
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+packages:
+  MusicGoKit:
+    path: MusicGoKit
+targets:
+  MusicGo:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: MusicGoKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.luckybot.musicgo
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: MusicGo
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: zh-Hans
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # 只放行本机和局域网的 http，其余必须 https
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+  MusicGoUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: MusicGo
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  MusicGo:
+    build:
+      targets:
+        MusicGo: all
+    test:
+      targets: [MusicGoUITests]
