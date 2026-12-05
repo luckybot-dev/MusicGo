@@ -61,13 +61,13 @@ func NewServer(c *client.Client, opts Options) *mcp.Server {
 		Logger:      logger,
 		SchemaCache: schemaCache,
 		Instructions: "MusicGo 共享点歌房间的 MCP 工具。先 list_rooms 找房间；用 get_now_playing / get_queue 拿最新 entry_id；" +
-			"点歌用 search_tracks 找曲目后 enqueue_track；撤回、投票、切歌都必须显式传 entry_id。",
+			"点歌用 search_tracks 找曲目后 enqueue_track；一次点多首或调整自己的歌用 edit_queue；撤回、投票、切歌都必须显式传 entry_id。",
 	})
 	ts.register(s)
 	return s
 }
 
-// register 注册 10 个聚焦工具；不增加踢人、改设置、建房等管理类工具。
+// register 注册 11 个聚焦工具；不增加踢人、改设置、建房等管理类工具。
 func (t *toolset) register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "list_rooms",
@@ -92,6 +92,13 @@ func (t *toolset) register(s *mcp.Server) {
 		Description: "按关键词搜索曲目。source 省略时用服务端的默认音源，结果里的 sources 列出所有可选音源；limit 默认 5、上限 25。" +
 			"选好结果后，把 source 和 source_id 作为 source+track_id 传给 enqueue_track。",
 	}, t.searchTracks)
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "edit_queue",
+		Description: "批量编辑队列：一次提交多条 add / remove / reorder / move，全部成功才生效，任何一条失败整批都不生效并返回每条的原因。" +
+			"每条仍按单条规则执行：不能删或挪别人的歌，查重和待播上限照常。推荐流程：get_queue 拿 queue_version → dry_run 预演 → 带 if_queue_version 正式提交。" +
+			"DJ（get_now_playing 的 me.dj 非空）可以给 add 写 set，把几首歌编成段落：段落中间不会被别人插队，别人的歌排在段落之间。",
+	}, t.editQueue)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "enqueue_track",
@@ -147,9 +154,10 @@ type getQueueIn struct {
 }
 
 type searchTracksIn struct {
-	Query  string `json:"query,omitempty" jsonschema:"必填。搜索关键词，例如歌名或歌手。"`
-	Source string `json:"source,omitempty" jsonschema:"可选。音源 ID，见搜索结果里的 sources；省略时用默认音源。"`
-	Limit  int    `json:"limit,omitempty" jsonschema:"可选。返回数量，默认 5，范围 1–25。"`
+	Query   string   `json:"query,omitempty" jsonschema:"搜索关键词，例如歌名或歌手。与 queries 二选一。"`
+	Queries []string `json:"queries,omitempty" jsonschema:"可选。一次搜多个关键词（最多 10 个），结果按关键词分组在 results 里。选歌单时用它，比逐个搜索快。"`
+	Source  string   `json:"source,omitempty" jsonschema:"可选。音源 ID，见搜索结果里的 sources；省略时用默认音源。"`
+	Limit   int      `json:"limit,omitempty" jsonschema:"可选。返回数量，默认 5，范围 1–25。"`
 }
 
 type enqueueTrackIn struct {

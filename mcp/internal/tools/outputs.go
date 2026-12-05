@@ -62,6 +62,8 @@ type meStateOut struct {
 	PendingCount int    `json:"pending_count"`
 	PendingLimit *int   `json:"pending_limit,omitempty"`
 	Unlimited    bool   `json:"unlimited"`
+	// DJ 非空表示你现在是 DJ：可以用 edit_queue 编排段落（set），上限更高。
+	DJ *djOut `json:"dj,omitempty"`
 }
 
 type queueStateOut struct {
@@ -94,16 +96,20 @@ type queueEntryOut struct {
 	OnBehalfOf      string   `json:"on_behalf_of,omitempty"`
 	IsMine          bool     `json:"is_mine"`
 	QueuedAt        string   `json:"queued_at,omitempty"`
+	SetID           string   `json:"set_id,omitempty"` // 属于某个 DJ 段落；段落中间不会被插队
 }
 
 type getQueueOut struct {
-	Room      roomStateOut    `json:"room"`
-	Entries   []queueEntryOut `json:"entries"`
-	Total     int             `json:"total_pending"`
-	MyPending int             `json:"my_pending"`
-	MyLimit   *int            `json:"my_pending_limit,omitempty"`
-	Unlimited bool            `json:"unlimited"`
-	Notice    string          `json:"notice,omitempty"`
+	Room roomStateOut `json:"room"`
+	// QueueVersion 传给 edit_queue 的 if_queue_version，队列变了就整批拒绝。
+	QueueVersion string          `json:"queue_version,omitempty"`
+	DJs          []djOut         `json:"djs"`
+	Entries      []queueEntryOut `json:"entries"`
+	Total        int             `json:"total_pending"`
+	MyPending    int             `json:"my_pending"`
+	MyLimit      *int            `json:"my_pending_limit,omitempty"`
+	Unlimited    bool            `json:"unlimited"`
+	Notice       string          `json:"notice,omitempty"`
 }
 
 type searchOut struct {
@@ -111,6 +117,8 @@ type searchOut struct {
 	Query  string           `json:"query"`
 	Count  int              `json:"count"`
 	Tracks []searchTrackOut `json:"tracks"`
+	// Results 是多关键词搜索（queries）时按关键词分组的结果；单关键词时为空，结果在 Tracks。
+	Results []searchGroupOut `json:"results,omitempty"`
 	// Sources 是可以搜索的音源，换音源时用其中的 id。
 	Sources []sourceOut `json:"sources,omitempty"`
 	Notice  string      `json:"notice,omitempty"`
@@ -268,6 +276,7 @@ func toQueueEntry(position int, e *client.Entry, meID string, members map[string
 		OnBehalfOf:  e.OnBehalfOf,
 		IsMine:      e.RequestedBy == meID,
 		QueuedAt:    e.QueuedAt.UTC().Format(time.RFC3339),
+		SetID:       e.SetID,
 	}
 	if e.Track.DurationSec != nil {
 		out.Duration = humanDuration(*e.Track.DurationSec)
@@ -303,14 +312,45 @@ func currentRole(snap *client.Snapshot, userID string) string {
 }
 
 // pendingLimit 返回该用户在该房间的待播上限；nil 表示 human owner/admin 不受限。
-func pendingLimit(snap *client.Snapshot, kind, role string) *int {
+// DJ 期间取 DJ 上限与平时上限中较大的一个。
+func pendingLimit(snap *client.Snapshot, userID, kind, role string) *int {
 	if kind == "human" && (role == "owner" || role == "admin") {
 		return nil
 	}
+	limit := snap.Settings.MaxPendingHuman
 	if kind == "agent" {
-		return ptr(snap.Settings.MaxPendingAgent)
+		limit = snap.Settings.MaxPendingAgent
 	}
-	return ptr(snap.Settings.MaxPendingHuman)
+	if g := djOf(snap, userID); g != nil && g.MaxPending > limit {
+		limit = g.MaxPending
+	}
+	return ptr(limit)
+}
+
+// djOf 返回该用户当前的 DJ 授权；不是 DJ 返回 nil。
+func djOf(snap *client.Snapshot, userID string) *client.DJGrant {
+	for i := range snap.DJs {
+		if snap.DJs[i].UserID == userID {
+			return &snap.DJs[i]
+		}
+	}
+	return nil
+}
+
+type djOut struct {
+	UserID     string `json:"user_id"`
+	Name       string `json:"name,omitempty"`
+	Until      string `json:"until"`
+	MaxPending int    `json:"max_pending"`
+}
+
+func djsOut(snap *client.Snapshot) []djOut {
+	members := memberMap(snap)
+	out := []djOut{}
+	for _, g := range snap.DJs {
+		out = append(out, djOut{UserID: g.UserID, Name: members[g.UserID].Name, Until: g.Until.Format(time.RFC3339), MaxPending: g.MaxPending})
+	}
+	return out
 }
 
 func pendingCount(snap *client.Snapshot, userID string) int {
@@ -334,7 +374,7 @@ func onlineHumans(snap *client.Snapshot) int {
 }
 
 func queueSummary(snap *client.Snapshot, meID, kind, role string) queueStateOut {
-	limit := pendingLimit(snap, kind, role)
+	limit := pendingLimit(snap, meID, kind, role)
 	out := queueStateOut{
 		TotalPending: len(snap.Queue),
 		MyPending:    pendingCount(snap, meID),
@@ -346,8 +386,13 @@ func queueSummary(snap *client.Snapshot, meID, kind, role string) queueStateOut 
 
 func meState(snap *client.Snapshot, u *client.User) meStateOut {
 	role := currentRole(snap, u.ID)
-	limit := pendingLimit(snap, u.Kind, role)
+	limit := pendingLimit(snap, u.ID, u.Kind, role)
+	var dj *djOut
+	if g := djOf(snap, u.ID); g != nil {
+		dj = &djOut{UserID: g.UserID, Name: u.Name, Until: g.Until.Format(time.RFC3339), MaxPending: g.MaxPending}
+	}
 	return meStateOut{
+		DJ:           dj,
 		UserID:       u.ID,
 		Kind:         u.Kind,
 		Name:         u.Name,

@@ -77,20 +77,22 @@ func (t *toolset) getQueue(ctx context.Context, _ *mcp.CallToolRequest, in getQu
 	if err != nil {
 		return t.callFailed[getQueueOut](opRead, roomID, "", err)
 	}
-	entries, err := t.client.GetQueue(ctx, roomID)
+	entries, version, err := t.client.QueueVersioned(ctx, roomID)
 	if err != nil {
 		return t.callFailed[getQueueOut](opRead, roomID, "", err)
 	}
 	members := memberMap(snap)
 	role := currentRole(snap, me.ID)
-	limit := pendingLimit(snap, me.Kind, role)
+	limit := pendingLimit(snap, me.ID, me.Kind, role)
 	out := getQueueOut{
-		Room:      t.roomState(snap),
-		Entries:   make([]queueEntryOut, 0, len(entries)),
-		Total:     len(entries),
-		MyPending: pendingCount(snap, me.ID),
-		MyLimit:   limit,
-		Unlimited: limit == nil,
+		Room:         t.roomState(snap),
+		QueueVersion: version,
+		DJs:          djsOut(snap),
+		Entries:      make([]queueEntryOut, 0, len(entries)),
+		Total:        len(entries),
+		MyPending:    pendingCount(snap, me.ID),
+		MyLimit:      limit,
+		Unlimited:    limit == nil,
 	}
 	for i, e := range entries {
 		if e == nil {
@@ -108,6 +110,9 @@ func (t *toolset) getQueue(ctx context.Context, _ *mcp.CallToolRequest, in getQu
 	}
 	if snap.Playback.EntryID != "" {
 		out.Notice += fmt.Sprintf(" 当前正在播放 entry_id=%s。", snap.Playback.EntryID)
+	}
+	if djOf(snap, me.ID) != nil {
+		out.Notice += " 你现在是 DJ：可以用 edit_queue 一次提交多首，并用 set 把歌编成段落（段落中间不会被别人插队）。"
 	}
 	return nil, out, nil
 }
@@ -130,6 +135,14 @@ func defaultSource(sources []client.Source) string {
 }
 
 func (t *toolset) searchTracks(ctx context.Context, _ *mcp.CallToolRequest, in searchTracksIn) (*mcp.CallToolResult, searchOut, error) {
+	if len(in.Queries) > 0 {
+		sources, _ := t.client.Sources(ctx)
+		source := strings.TrimSpace(in.Source)
+		if source == "" {
+			source = defaultSource(sources)
+		}
+		return t.searchMany(ctx, source, in.Queries, t.normalizedSearchLimit(in.Limit), sources)
+	}
 	query, err := t.requireQuery(in.Query)
 	if err != nil {
 		return failed[searchOut](err.Error())

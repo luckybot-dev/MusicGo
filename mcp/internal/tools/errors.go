@@ -24,6 +24,7 @@ const (
 	opSkip    operation = "skip"
 	opPause   operation = "pause"
 	opResume  operation = "resume"
+	opBatch   operation = "batch"
 )
 
 // errorFormatter 生成 AI 可读、可行动的错误文本。
@@ -46,6 +47,14 @@ func (f errorFormatter) format(ec errorContext, err error) string {
 		out = f.redact(out)
 	}
 	return out
+}
+
+// redactText 对自行拼出的错误文本做同样的脱敏。
+func (f errorFormatter) redactText(s string) string {
+	if f.redact != nil {
+		return f.redact(s)
+	}
+	return s
 }
 
 func (f errorFormatter) formatRaw(ec errorContext, err error) string {
@@ -91,6 +100,10 @@ func (f errorFormatter) formatAPI(ec errorContext, ae *client.APIError) string {
 		// vote_skip / skip_track 只能对正在播放的条目操作；entry_id 还排在待播队列里时
 		// 服务端同样返回 stale_entry，此时条目往往仍在队列中，不能说“已不是待播条目”。
 		return fmt.Sprintf("[stale_entry] %s 不是当前正在播放的条目，本工具只能对正在播放的那首歌操作——它可能还排在待播队列里，也可能刚被切走、撤回，或 ID 本身有误（服务端说明：%s）。下一步建议：先调用 get_now_playing 拿到当前正在播放的 entry_id（playback.entry_id），用它重试；若想操作的其实是待播队列里的歌，先调用 get_queue 确认它的最新 entry_id，再改用对应的工具（例如撤回待播歌曲用 retract_track）。不要复用同一个旧 entry_id 连续重试。", subject, msg)
+
+	case "stale_queue":
+		v := ae.DetailString("queue_version")
+		return fmt.Sprintf("[stale_queue] 你读取队列之后队列已经变了（有人点歌、撤回或切歌），整批没有执行。当前 queue_version=%s。下一步建议：重新调用 get_queue 看最新队列，按新情况调整 ops，再带上新的 if_queue_version 提交。", v)
 
 	case "duplicate_track":
 		existing := ae.ExistingEntryID()

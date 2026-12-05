@@ -139,6 +139,7 @@ func TestRegistersExactlyTheFocusedTools(t *testing.T) {
 	want := []string{
 		"list_rooms", "get_now_playing", "get_queue", "search_tracks", "enqueue_track",
 		"retract_track", "vote_skip", "skip_track", "pause_playback", "resume_playback",
+		"edit_queue",
 	}
 	got := map[string]bool{}
 	for tool, err := range cs.Tools(context.Background(), nil) {

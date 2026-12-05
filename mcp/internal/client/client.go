@@ -182,6 +182,53 @@ func (c *Client) Enqueue(ctx context.Context, roomID string, req EnqueueRequest)
 	return &out, nil
 }
 
+// QueueBatch 批量编辑队列。整批被拒（batch_rejected）时返回 Applied=false 的结果和 *APIError，
+// 调用方可从结果里看到每条操作的失败原因。dry_run 不带 Idempotency-Key。
+func (c *Client) QueueBatch(ctx context.Context, roomID string, req BatchRequest) (*BatchResult, error) {
+	var out BatchResult
+	path := "/v1/rooms/" + url.PathEscape(roomID) + "/queue/batch"
+	err := c.do(ctx, http.MethodPost, path, nil, req, !req.DryRun, &out)
+	if err != nil {
+		if ae, ok := AsAPIError(err); ok && ae.Code == "batch_rejected" {
+			res := &BatchResult{}
+			if raw, mErr := json.Marshal(ae.Details); mErr == nil {
+				_ = json.Unmarshal(raw, res)
+			}
+			return res, err
+		}
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SearchBatch 一次搜索多个关键词。
+func (c *Client) SearchBatch(ctx context.Context, source string, queries []string, limit int) ([]SearchBatchResult, error) {
+	body := map[string]any{"source": source, "queries": queries, "limit": limit}
+	var out struct {
+		Results []SearchBatchResult `json:"results"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/v1/tracks/search/batch", nil, body, false, &out); err != nil {
+		return nil, err
+	}
+	return out.Results, nil
+}
+
+// QueueVersioned 返回待播队列和队列指纹（旧版服务端指纹为空）。
+func (c *Client) QueueVersioned(ctx context.Context, roomID string) ([]*Entry, string, error) {
+	var out struct {
+		Entries      []*Entry `json:"entries"`
+		QueueVersion string   `json:"queue_version"`
+	}
+	path := "/v1/rooms/" + url.PathEscape(roomID) + "/queue"
+	if err := c.do(ctx, http.MethodGet, path, nil, nil, false, &out); err != nil {
+		return nil, "", err
+	}
+	if out.Entries == nil {
+		out.Entries = []*Entry{}
+	}
+	return out.Entries, out.QueueVersion, nil
+}
+
 // Retract 撤回尚未播放的条目，自动附带 Idempotency-Key。
 func (c *Client) Retract(ctx context.Context, roomID, entryID string) error {
 	path := "/v1/rooms/" + url.PathEscape(roomID) + "/queue/" + url.PathEscape(entryID)
