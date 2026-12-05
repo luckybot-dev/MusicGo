@@ -93,7 +93,9 @@
 |---|---|---|---|---|
 | 点歌（受上限约束） | ✅（human 不受上限） | ✅（human 不受上限） | ✅ | ✅ |
 | 撤回未播条目 | ✅ 任意 | ✅ 任意 | ✅ 自己的 | ❌ |
-| 调整顺序 | ✅ | ✅ | ❌ | ❌ |
+| 调整顺序（任意条目） | ✅ | ✅ | ❌ | ❌ |
+| 在自己占的位置之间重排自己的歌（reorder） | ✅ | ✅ | ✅ | ✅ |
+| 指定 / 撤销 DJ | ✅ | ✅ | ❌（DJ 可以自己下台） | ❌ |
 | 切歌（直接） | ✅ | ✅ | ✅ 仅自己正在播的 | ❌ |
 | 投票切歌 | ✅ | ✅ | ✅（human 计票，agent 不计） | ✅（human 计票） |
 | 暂停 / 继续 / 跳转 | ✅ | ✅ | ❌ | ❌ |
@@ -107,6 +109,14 @@
 - 每人 pending（未开播）条目数上限：human 默认 5、agent 默认 2，房间可改；owner/admin 中的 human 不受限（agent admin 仍受限）。
 - 同一 `(source, source_id)` 已在 pending 队列时拒绝重复点，返回 `duplicate_track` + `details.existing_entry`。
 - 排序模式 `order_mode`：`fair`（默认，轮转公平）或 `fifo`（先来先播）。fair 的插入规则见 [architecture.md](architecture.md#排序fair默认与-fifo)；人工调整过的顺序不会被后来的点歌移动。
+- DJ 段落：条目带 `set_id` 表示属于某个 DJ 段落，同一段落的条目在队列里连续。新点的歌不会插进段落中间；fair 模式下一整段只算 DJ 的一轮。正在播的是段落里的一首时，段落剩下的歌先播完。owner/admin 用 `move` 手动调整的除外。
+
+### DJ 模式
+
+- `POST /v1/rooms/{room_id}/djs` `{ "user_id": "u_...", "duration_minutes": 120, "max_pending": 30 }`（owner/admin；时长 1 分钟到 72 小时；`max_pending` 可省略，默认 30，上限 100）→ `{ "dj": { "user_id", "granted_by", "since", "until", "max_pending" } }`。对已是 DJ 的人再调用一次就是改时长或上限。
+- `DELETE /v1/rooms/{room_id}/djs/{user_id}` → 204。owner/admin 可以撤销任何人，DJ 本人可以自己下台。
+- DJ 期间：待播上限取 `max_pending` 与平时上限中较大的一个；批量编辑一批最多 50 条（平时 20 条）；`add` 可以写 `set` 编排段落（一段最多 12 首）。到期由服务端自动结束（事件 `dj_ended`，`reason: "expired"`），已排好的段落照常播完、仍受保护。
+- 当前 DJ 在快照的 `djs` 里。
 
 ## 音源与曲目
 
@@ -126,6 +136,7 @@
 - `POST /v1/tracks/resolve` `{ "url": "..." }` → 由能识别该链接的音源解析出 Track（不产生房间副作用）。
 - `GET /v1/sources` → `{ "sources": [{ "id": "youtube", "name": "YouTube" }] }`，列出已开启的音源：自带的加上装好的插件。环境变量 `MUSICGO_SOURCES`（逗号分隔）不为空时只开列出的；没开启的音源既不识别链接也不能搜索。
 - `GET /v1/tracks/search?source=<name>&q=<query>&limit=<n>`（limit ≤ 25，默认 10）→ `{ "tracks": [...] }`。YouTube 搜索按用户限流（默认每用户每分钟 10 次，`rate_limited`），结果缓存。
+- `POST /v1/tracks/search/batch` `{ "source": "netease", "queries": ["晴天", "Plastic Love"], "limit": 5 }`（最多 10 个关键词，limit 默认 5）→ `{ "results": [ { "query", "tracks": [...], "error"? } ] }`。每个关键词计入搜索限流；单个关键词失败只在它那一项里带 `error`。
 - 内置音源：`fake`（测试用，`fake://track/<id>`）与 `youtube`（`background_playback` 恒为 `false`）。youtube 仅使用官方 YouTube Data API v3 做元数据与搜索；未配置密钥返回 `youtube_api_key_missing`；不可内嵌的视频返回 `not_embeddable`。YouTube 的播放一律由客户端官方内嵌播放器完成，服务端不下载、提取或转发。
 
 ### 插件音源
@@ -147,7 +158,8 @@
 ## 队列与播放
 
 - `POST /v1/rooms/{room_id}/queue`（Idempotency-Key）`{ "url": "..." }` 或 `{ "source": "fake", "track_id": "..." }`，可加 `"on_behalf_of": "u_..."`（仅 agent 有意义）→ 200 `{ "entry": {...} }`。空闲房间点歌立即开播。
-- `GET /v1/rooms/{room_id}/queue` → `{ "entries": [...] }`（pending 顺序，**不含正在播放的条目**；正在播的条目在 `playback.entry`）。仅成员可访问（非成员 403）。
+- `GET /v1/rooms/{room_id}/queue` → `{ "entries": [...], "queue_version": "3f9a…" }`（pending 顺序，**不含正在播放的条目**；正在播的条目在 `playback.entry`）。仅成员可访问（非成员 403）。`queue_version` 是队列（含正在播放）的指纹，只随队列内容和顺序变化。
+- `POST /v1/rooms/{room_id}/queue/batch`（Idempotency-Key，`dry_run` 时不需要）批量编辑，见下文。
 - `DELETE /v1/rooms/{room_id}/queue/{entry_id}` → 撤回；对正在播放的条目撤回返回 `stale_entry`（请用切歌）。
 - `POST /v1/rooms/{room_id}/queue/{entry_id}/move` `{ "position": 0 }`（owner/admin；position 是 pending 队列的新下标）
 - `GET /v1/rooms/{room_id}/history` → 仅成员可访问（非成员 403）。`{ "items": [ { "entry_id", "track", "requested_by", "on_behalf_of", "started_at", "ended_at" } ] }`（最近 100 条，新的在前；`on_behalf_of` 存在时展示“代点”，不带来任何权限）
@@ -158,6 +170,32 @@
 - `POST /v1/rooms/{room_id}/playback/pause` / `resume` → 请求体可为空对象；**可选携带 `entry_id`，服务端接受并忽略**（暂停/继续不是条目操作，重复请求无副作用）。
 - `POST /v1/rooms/{room_id}/playback/seek` `{ "entry_id", "position_sec": 42 }` → 校准进度（owner/admin）。
 - `POST /v1/rooms/{room_id}/playback/completed`（Idempotency-Key）`{ "entry_id" }` → 客户端上报播完，切下一首。**时长未知的歌由此切歌**；已知时长的歌由服务端到点自动切，客户端不必上报——但若提前上报（如播放器提前结束），服务端也接受：立即切歌并使原定时器作废，不会双切。只接受当前条目；针对旧条目返回 `stale_entry`（重复上报不会连切两首）。
+
+### 批量编辑队列
+
+`POST /v1/rooms/{room_id}/queue/batch`
+
+```json
+{
+  "if_queue_version": "3f9a…",   // 可选：队列变了就整批拒绝（stale_queue，409，details.queue_version 是最新值）
+  "dry_run": false,              // true 时只预演，返回执行后的队列，房间不变（预演里的 entry_id 是临时的）
+  "ops": [
+    { "op": "add", "source": "netease", "track_id": "…", "set": "opening" },
+    { "op": "add", "url": "https://…", "on_behalf_of": "u_…" },
+    { "op": "remove", "entry_id": "e_…" },
+    { "op": "reorder", "entry_ids": ["e_3", "e_1", "e_2"] },
+    { "op": "move", "entry_id": "e_…", "position": 0 }
+  ]
+}
+```
+
+- 按顺序执行，全部成功才生效。每条仍按单条接口的规则：查重、待播上限、fair 落点，`remove` 只能撤回自己的（owner/admin 例外），`move` 仅 owner/admin。先 `remove` 再 `add` 可以腾出名额。
+- `reorder`：给出若干条目的新先后顺序，它们依次填回原来占的那些位置，其他条目位置不动。非 owner/admin 只能重排自己的；原本完整的段落不能被拆开（可以在段落内部调整，或交换同样长度的段落）。
+- `set`（仅 DJ）：任意标签表示本批新建的段落，同一标签的歌连成一段；已有的 `set_id`（`s_` 开头）表示加到那段末尾。
+- 一批最多 20 条，DJ 50 条。
+- 成功 200：`{ "applied": true, "dry_run": false, "results": [ { "index", "op", "ok", "entry" } ], "queue": [...], "queue_version", "playback" }`。
+- 有任何一条失败 422 `batch_rejected`，整批不生效：`details.results` 里每条有 `ok`，失败的带 `error: { code, message }`；`details.queue` 是当前真实队列。曲目解析失败（链接不认识、音源出错、内容被拦截）同样整批拒绝。
+- 事件：成功时每条操作照常产生事件（`track_enqueued`、`entry_retracted`、`queue_reordered` 等），在同一次提交里。
 
 投票门槛：`threshold = max(1, ceil(在线收听 human 数 × vote_ratio))`，默认 `vote_ratio = 0.5`。在线收听以该房间的 WebSocket 连接为准；agent 的票不计入。
 
@@ -230,7 +268,9 @@
   "votes": { "threshold": 2, "count": 1, "voters": ["u_..."] },
   "online": ["u_...", "u_..."],
   "bindings": [ { "provider": "feishu", "external_id": "oc_..." } ],
-  "history": [...]
+  "history": [...],
+  "djs": [ { "user_id": "u_...", "granted_by": "u_...", "since": "...", "until": "...", "max_pending": 30 } ],
+  "queue_version": "3f9a…"
 }
 ```
 
@@ -261,7 +301,9 @@
 | `binding_changed` | `action`("added"\|"removed"), `provider`, `external_id` |
 | `track_enqueued` | `entry`（完整条目对象） |
 | `entry_retracted` | `entry_id`, `by`, `reason`("retract"\|"kicked"), `track` |
-| `queue_reordered` | `entry_id`, `from`, `to` |
+| `queue_reordered` | owner/admin 调整：`entry_id`, `from`, `to`；重排自己的歌：`by`, `entry_ids`, `reason`("reorder_own")，客户端收到后拉快照 |
+| `dj_granted` | `user_id`, `by`, `since`, `until`, `max_pending` |
+| `dj_ended` | `user_id`, `by`, `reason`("revoked"\|"resigned"\|"expired") |
 | `playback_started` | `entry_id`, `entry`（完整条目）, `track`, `requested_by`；投票已清零 |
 | `playback_paused` | `entry_id`, `by`, `position_sec` |
 | `playback_resumed` | `entry_id`, `by`, `position_sec` |
@@ -273,7 +315,7 @@
 | `vote_recorded` | `entry_id`, `user_id`, `kind`("skip"\|"unplayable"), `count`, `threshold` |
 | `presence_changed` | `online`（在线 user_id 数组）, `online_humans`（在线 human 数） |
 
-条目对象统一结构：`{ "id", "track", "requested_by", "on_behalf_of", "queued_at" }`（`on_behalf_of` 无时代码为空串）。事件字段不全时客户端可按 revision 防抖回源拉快照。
+条目对象统一结构：`{ "id", "track", "requested_by", "on_behalf_of", "queued_at", "set_id"? }`（`set_id` 只在属于 DJ 段落时出现）（`on_behalf_of` 无时代码为空串）。事件字段不全时客户端可按 revision 防抖回源拉快照。
 
 ## 服务器时间
 
