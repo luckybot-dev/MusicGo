@@ -4,11 +4,13 @@ import Security
 
 /// 进入链接里有令牌，所以存钥匙串，且不随备份换到别的设备。
 enum CredentialStore {
-    private static let item: [CFString: Any] = [
-        kSecClass: kSecClassGenericPassword,
-        kSecAttrService: "musicgo.entry-link",
-        kSecAttrAccount: "default",
-    ]
+    private static var item: [CFString: Any] {
+        [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: "musicgo.entry-link",
+            kSecAttrAccount: "default",
+        ]
+    }
 
     static func load() -> EntryLink? {
         var query = item

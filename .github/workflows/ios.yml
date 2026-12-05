@@ -51,13 +51,14 @@ jobs:
           xcodebuild build-for-testing -quiet -project ios/MusicGo.xcodeproj -scheme MusicGo \
             -destination "id=$DEVICE"
       - name: 界面测试
+        id: ui
         run: |
           link="$(ios/scripts/test-server.sh "$RUNNER_TEMP/server")"
           TEST_RUNNER_MUSICGO_LINK="$link" xcodebuild test-without-building \
             -project ios/MusicGo.xcodeproj -scheme MusicGo -destination "id=$DEVICE" \
             -resultBundlePath "$RUNNER_TEMP/result.xcresult"
       - name: 取出截图
-        if: always()
+        if: always() && steps.ui.outcome != 'skipped'
         run: |
           kill "$(cat "$RUNNER_TEMP/server/pid")" || true
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/result.xcresult" \
