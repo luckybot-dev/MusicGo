@@ -2,6 +2,7 @@ import AVFoundation
 import MediaPlayer
 import MusicGoKit
 import Observation
+import UIKit
 
 /// 在本机播放房间里正在放的歌，跟着房间的进度走。
 @MainActor @Observable
@@ -19,6 +20,9 @@ final class RoomPlayer {
         didSet { update() }
     }
 
+    /// 锁屏或耳机上按了「下一首」。
+    @ObservationIgnored var onNext: (() -> Void)?
+
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private let player = AVPlayer()
     @ObservationIgnored private var playback: Playback?
@@ -31,6 +35,8 @@ final class RoomPlayer {
     @ObservationIgnored private var hasEnded = false
     @ObservationIgnored private var isInterrupted = false
     @ObservationIgnored private var alignedAt = Date.distantPast
+    @ObservationIgnored private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    @ObservationIgnored private var usedBackgroundTime = false
 
     private static let maxTries = 3
     /// 与房间差多少秒才校准，以及两次校准至少隔多久。
@@ -41,8 +47,9 @@ final class RoomPlayer {
         self.client = client
     }
 
-    func follow(_ playback: Playback, clock: PlaybackClock) {
+    func follow(_ playback: Playback, clock: PlaybackClock, canSkip: Bool) {
         activate()
+        MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = canSkip && playback.entry != nil
         let changedEntry = playback.entry?.id != self.playback?.entry?.id
         let jumped = playback.basePositionSec != self.playback?.basePositionSec
         self.playback = playback
@@ -54,6 +61,7 @@ final class RoomPlayer {
             align()
         }
         update()
+        if changedEntry || jumped { updateNowPlaying() }
     }
 
     func stop() {
@@ -64,6 +72,7 @@ final class RoomPlayer {
         let remote = MPRemoteCommandCenter.shared()
         remote.playCommand.removeTarget(nil)
         remote.pauseCommand.removeTarget(nil)
+        remote.nextTrackCommand.removeTarget(nil)
         playback = nil
         load()
         update()
@@ -115,9 +124,32 @@ final class RoomPlayer {
     /// 让播放器符合房间状态。每半秒执行一次，状态变化时也会执行。
     private func update() {
         let next = advance()
+        keepAwakeBetweenSongs()
         guard next != state else { return }
         state = next
         updateNowPlaying()
+    }
+
+    /// 没有声音时，后台的 App 很快会被挂起。换歌和加载时申请一点时间，好接上下一首。
+    private func keepAwakeBetweenSongs() {
+        let isSilent = hasEnded || player.timeControlStatus != .playing
+        let isWaiting = isListening && !isInterrupted && failure == nil && isSilent
+            && playback?.status == .playing && playback?.entry?.track.isStreamable == true
+        if !isWaiting {
+            endBackgroundTask()
+            usedBackgroundTime = false
+        } else if backgroundTask == .invalid, !usedBackgroundTime {
+            usedBackgroundTime = true
+            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "next-song") { [weak self] in
+                MainActor.assumeIsolated { self?.endBackgroundTask() }
+            }
+        }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 
     private func advance() -> State {
@@ -190,7 +222,7 @@ final class RoomPlayer {
             },
         ]
 
-        // 锁屏上的播放、暂停只管本机，不会让整个房间停下来。
+        // 锁屏上的播放、暂停只管本机，不会让整个房间停下来；「下一首」是切整个房间的歌。
         let remote = MPRemoteCommandCenter.shared()
         remote.playCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.isListening = true }
@@ -198,6 +230,10 @@ final class RoomPlayer {
         }
         remote.pauseCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.isListening = false }
+            return .success
+        }
+        remote.nextTrackCommand.addTarget { @Sendable [weak self] _ in
+            Task { @MainActor in self?.onNext?() }
             return .success
         }
     }

@@ -21,6 +21,10 @@ final class RoomSession {
     init(link: EntryLink) {
         client = APIClient(link: link)
         player = RoomPlayer(client: client)
+        player.onNext = { [weak self] in
+            guard let self, canSkip else { return }
+            Task { await self.skip() }
+        }
     }
 
     func start() {
@@ -75,10 +79,11 @@ final class RoomSession {
     // MARK: 连接
 
     private func run() async {
-        var delay = 1
+        var delay = 1.0
         while !Task.isCancelled {
             do {
-                try await connectOnce { delay = 1 }
+                // 连上过再断开的（如从后台回来），马上重连。
+                try await connectOnce { delay = 0.2 }
             } catch let error as APIError where error.endsSession {
                 endedReason = error.localizedDescription
                 player.stop()
@@ -86,7 +91,7 @@ final class RoomSession {
             } catch {}
             isLive = false
             try? await Task.sleep(for: .seconds(delay))
-            delay = min(delay * 2, 15)
+            delay = min(max(1, delay * 2), 15)
         }
     }
 
@@ -143,6 +148,6 @@ final class RoomSession {
     private func apply(_ room: Room) {
         guard !Task.isCancelled else { return }
         self.room = room
-        player.follow(room.playback, clock: clock)
+        player.follow(room.playback, clock: clock, canSkip: canSkip)
     }
 }

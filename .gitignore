@@ -40,3 +40,4 @@ filter-allow.txt
 /ios/*.xcodeproj/
 /ios/App/Info.plist
 .build/
+/ios/build/
