@@ -777,6 +777,10 @@ func djLine(ctx *notifyCtx, ev domain.Event) string {
 		if t, ok := timeFromPayload(ev.Payload["until"]); ok {
 			until = " | 到 " + t.In(notifyZone).Format("01-02 15:04")
 		}
+		if renewed, _ := ev.Payload["renewed"].(bool); renewed {
+			return fmt.Sprintf("[MusicGo] DJ 改时长 | DJ：%s%s | 待播上限：%d 首 | 操作者：%s",
+				who, until, numOf(ev.Payload["max_pending"]), ctx.operator(strFromPayload(ev.Payload, "by")))
+		}
 		return fmt.Sprintf("[MusicGo] DJ 上台 | DJ：%s%s | 待播上限：%d 首 | 说明：DJ 编排的段落不会被插队，大家点的歌排在段落之间 | 操作者：%s",
 			who, until, numOf(ev.Payload["max_pending"]), ctx.operator(strFromPayload(ev.Payload, "by")))
 	}

@@ -89,12 +89,14 @@ func (r *Room) GrantDJ(a Actor, targetID string, d time.Duration, maxPending int
 		}
 	}
 	g := &DJGrant{UserID: targetID, GrantedBy: a.UserID, Since: now, Until: now.Add(d), MaxPending: maxPending}
+	renewed := false
 	if old := r.ActiveDJ(targetID, now); old != nil {
 		g.Since = old.Since // 延长不重置开始时间
+		renewed = true
 	}
 	r.DJs[targetID] = g
 	evts = append(evts, r.emit("dj_granted", map[string]any{
-		"user_id": targetID, "by": a.UserID, "since": g.Since, "until": g.Until, "max_pending": g.MaxPending, "co_dj": coDJ,
+		"user_id": targetID, "by": a.UserID, "since": g.Since, "until": g.Until, "max_pending": g.MaxPending, "co_dj": coDJ, "renewed": renewed,
 	}, now))
 	return g, evts, nil
 }

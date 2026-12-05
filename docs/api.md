@@ -302,7 +302,7 @@
 | `track_enqueued` | `entry`（完整条目对象） |
 | `entry_retracted` | `entry_id`, `by`, `reason`("retract"\|"kicked"), `track` |
 | `queue_reordered` | owner/admin 调整：`entry_id`, `from`, `to`；重排自己的歌：`by`, `entry_ids`, `reason`("reorder_own")，客户端收到后拉快照 |
-| `dj_granted` | `user_id`, `by`, `since`, `until`, `max_pending`, `co_dj` |
+| `dj_granted` | `user_id`, `by`, `since`, `until`, `max_pending`, `co_dj`, `renewed`（给现任 DJ 改时长时为 true） |
 | `dj_ended` | `user_id`, `by`, `reason`("revoked"\|"resigned"\|"expired"\|"handover"), `to`（交接时） |
 | `playback_started` | `entry_id`, `entry`（完整条目）, `track`, `requested_by`；投票已清零 |
 | `playback_paused` | `entry_id`, `by`, `position_sec` |

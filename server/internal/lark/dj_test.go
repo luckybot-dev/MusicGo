@@ -127,6 +127,11 @@ func TestLarkDJTargetsHandoverAndKick(t *testing.T) {
 	if d := djs(); !d[carol.ID] || d[dup1.ID] {
 		t.Fatalf("应只剩 carol: %v", d)
 	}
+	// 再指定一次是改时长
+	send("DJ "+carol.ID+" 3小时", nil, nil, "ou_owner_dj2")
+	if msg, ok := e.waitNotify(chatID, "DJ 改时长", 3*time.Second); !ok || !strings.Contains(msg, "Carol") {
+		t.Fatalf("续期应通知改时长: %q", msg)
+	}
 	// DJ 加：同时值班
 	send("DJ 加 "+e.bob.Name+" 1小时", nil, nil, "ou_owner_dj2")
 	deadline := time.Now().Add(3 * time.Second)
