@@ -1,9 +1,7 @@
 name: iOS
 
+# 只在 PR 上跑；合并到 main 的内容已经测过，不再重跑。需要时可以手动运行。
 on:
-  push:
-    branches: [main]
-    paths: [ios/**, .github/workflows/ios.yml]
   pull_request:
     paths: [ios/**, .github/workflows/ios.yml]
   workflow_dispatch:

@@ -1,0 +1,127 @@
+name: Release
+
+# 推送 v1.2.3 这样的 tag：编译 iOS（不签名的 ipa）和 Android（正式签名的 APK），发布到 GitHub Release。
+# 手动运行只编译、上传产物，不发布，用来在合并前试一遍。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      name: ${{ steps.v.outputs.name }}
+      code: ${{ steps.v.outputs.code }}
+    steps:
+      - id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then name="${REF_NAME#v}"; else name=0.0.0; fi
+          if ! [[ "$name" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "tag 要写成 v1.2.3：$REF_NAME" >&2; exit 1
+          fi
+          # Android 的 versionCode 必须递增：1.2.3 → 10203。
+          code=$(( BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[3] ))
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "code=$(( code > 0 ? code : 1 ))" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: 编译并签名
+        working-directory: android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.MUSICGO_KEYSTORE_BASE64 }}
+          MUSICGO_KEYSTORE_PASSWORD: ${{ secrets.MUSICGO_KEYSTORE_PASSWORD }}
+          MUSICGO_KEY_ALIAS: ${{ secrets.MUSICGO_KEY_ALIAS }}
+          MUSICGO_KEY_PASSWORD: ${{ secrets.MUSICGO_KEY_PASSWORD }}
+          VERSION_NAME: ${{ needs.version.outputs.name }}
+          VERSION_CODE: ${{ needs.version.outputs.code }}
+        run: |
+          # 每个版本必须用同一把密钥签名，否则装不上更新。
+          test -n "$KEYSTORE_BASE64" || { echo "缺少仓库密钥 MUSICGO_KEYSTORE_BASE64" >&2; exit 1; }
+          export MUSICGO_KEYSTORE="$RUNNER_TEMP/release.jks"
+          base64 -d <<<"$KEYSTORE_BASE64" > "$MUSICGO_KEYSTORE"
+          ./gradlew --console=plain :app:assembleRelease \
+            -Pmusicgo.versionName="$VERSION_NAME" -Pmusicgo.versionCode="$VERSION_CODE"
+          rm "$MUSICGO_KEYSTORE"
+          mkdir -p "$RUNNER_TEMP/out"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/out/MusicGo-$VERSION_NAME.apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  ios:
+    needs: version
+    runs-on: ${{ vars.IOS_RUNNER || 'macos-26' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 编译不签名的 ipa
+        env:
+          VERSION_NAME: ${{ needs.version.outputs.name }}
+          VERSION_CODE: ${{ needs.version.outputs.code }}
+        run: |
+          set -o pipefail
+          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          (cd ios && xcodegen)
+          xcodebuild build -quiet -project ios/MusicGo.xcodeproj -scheme MusicGo -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/build" \
+            MARKETING_VERSION="$VERSION_NAME" CURRENT_PROJECT_VERSION="$VERSION_CODE" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          mkdir -p "$RUNNER_TEMP/ipa/Payload" "$RUNNER_TEMP/out"
+          cp -R "$RUNNER_TEMP/build/Build/Products/Release-iphoneos/MusicGo.app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$RUNNER_TEMP/out/MusicGo-$VERSION_NAME-unsigned.ipa" Payload)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [version, android, ios]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > notes.md <<'NOTES'
+          ## 安装
+
+          - **Android**：下载 `.apk` 直接安装。以后的版本可以覆盖安装。
+          - **iOS**：`-unsigned.ipa` 没有签名，要用 AltStore、Sideloadly 或 xtool 等工具用自己的 Apple ID 签名后安装。免费 Apple ID 签的 App 7 天后要重装。
+
+          NOTES
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
+            --notes-file notes.md --generate-notes

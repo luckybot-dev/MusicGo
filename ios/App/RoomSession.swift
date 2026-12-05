@@ -117,16 +117,14 @@ final class RoomSession {
     }
 
     func skip() async {
-        guard let entry = room?.playback.entry else { return }
-        let direct = canSkip
-        await perform {
-            if direct {
-                try await self.client.skip(entry.id)
-            } else {
-                let vote = try await self.client.voteSkip(entry.id)
-                if !vote.skipped { self.notice = "已投票切歌（\(vote.count)/\(vote.threshold)）" }
-            }
-        }
+        guard canSkip, let entry = room?.playback.entry else { return }
+        await perform { try await self.client.skip(entry.id) }
+    }
+
+    /// 投一票，和网页版一样谁都能投，房主也可以；每首歌每人一票。
+    func voteSkip() async {
+        guard !hasVoted, let entry = room?.playback.entry else { return }
+        await perform { _ = try await self.client.voteSkip(entry.id) }
     }
 
     @discardableResult

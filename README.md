@@ -61,6 +61,7 @@ http://127.0.0.1:8870/rooms/<房间 ID>#token=<令牌>
 | `server/` | Go 服务端和命令行：房间、队列、播放、音源、歌词、飞书 |
 | `web/` | 网页大屏：React、TypeScript、Vite |
 | `ios/` | iOS 客户端（SwiftUI），见 [ios/README.md](ios/README.md) |
+| `android/` | Android 客户端（Kotlin、Compose），见 [android/README.md](android/README.md) |
 | `mcp/` | 给 AI Agent 用的 MCP 工具：服务端自带的 `/mcp` 远程入口，以及本地程序 |
 | `deploy/` | systemd、Caddy 配置，以及发布、备份、升级脚本 |
 | `docs/` | 文档 |
@@ -78,9 +79,11 @@ make release VERSION=v1.0.0
 
 所有 Go 代码都以 `CGO_ENABLED=0` 编译。
 
+推送 `v1.2.3` 这样的 tag，`.github/workflows/release.yml` 会编译 iOS 和 Android 客户端，发布到 GitHub Release：不签名的 ipa，以及能直接安装的 APK。两个 App 的版本号都取自 tag。
+
 ## 目前的限制
 
-- 锁屏播放还没有实现。
+- 网页版不支持锁屏播放，锁屏听歌请用 iOS 或 Android 客户端。
 - 歌词来自公开的歌词源，找不到就不显示。
 - 插件音源的音频由你的服务器转发给房间成员，请只播放你有权播放的内容。
 

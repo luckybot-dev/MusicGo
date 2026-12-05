@@ -161,17 +161,46 @@ struct PlayerView: View {
                 .accessibilityIdentifier("toggle-pause")
             }
 
-            Button(session.canSkip ? "切歌" : "投票切歌", systemImage: session.canSkip ? "forward.fill" : "hand.thumbsdown.fill") {
-                Task { await session.skip() }
+            if session.canSkip {
+                Button("切歌", systemImage: "forward.fill") {
+                    Task { await session.skip() }
+                }
+                .font(.title)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("skip")
             }
-            .font(session.canSkip ? .title : .title2)
-            .frame(maxWidth: .infinity)
-            .disabled(!session.canSkip && session.hasVoted)
-            .accessibilityIdentifier("skip")
+
+            voteButton(room.votes)
+                .frame(maxWidth: .infinity)
         }
         .labelStyle(.iconOnly)
         .buttonStyle(PlayerButtonStyle())
         .frame(height: 68)
+    }
+
+    /// 举手投票切歌，谁都能投。外圈按票数填满，自己投过后手变成实心。
+    private func voteButton(_ votes: Votes) -> some View {
+        let hasVoted = session.hasVoted
+        let share = min(1, Double(votes.count) / Double(max(1, votes.threshold)))
+        return Button(hasVoted ? "已投票切歌" : "投票切歌", systemImage: hasVoted ? "hand.raised.fill" : "hand.raised") {
+            Task { await session.voteSkip() }
+        }
+        .font(.title2)
+        .contentTransition(.symbolEffect(.replace))
+        .background {
+            if votes.count > 0 {
+                ZStack {
+                    Circle().stroke(.white.opacity(0.2), lineWidth: 2)
+                    Circle().trim(from: 0, to: share)
+                        .stroke(.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .padding(6)
+                .animation(.smooth, value: share)
+            }
+        }
+        .accessibilityValue("\(votes.count) / \(votes.threshold) 票")
+        .accessibilityIdentifier("vote-skip")
     }
 
     private func footer(_ room: Room) -> some View {
