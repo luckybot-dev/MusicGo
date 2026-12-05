@@ -84,7 +84,8 @@ final class MusicGoUITests: XCTestCase {
         order("third", in: app)
         let queued = app.staticTexts["third 1"]
         XCTAssertTrue(queued.waitForExistence(timeout: 10))
-        queued.swipeLeft()
+        // 歌名很短，要在整行上滑。
+        app.cells.containing(NSPredicate(format: "label == %@", "third 1")).firstMatch.swipeLeft()
         app.buttons["撤回"].tap()
         XCTAssertTrue(queued.waitForNonExistence(timeout: 10))
 
