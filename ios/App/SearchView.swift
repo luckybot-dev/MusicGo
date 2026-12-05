@@ -59,6 +59,8 @@ struct SearchView: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(
                 text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "歌名、歌手，或歌曲链接")
+            // 搜索时也留着「完成」，不用先退出搜索。
+            .searchPresentationToolbarBehavior(.avoidHidingContent)
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
             .onSubmit(of: .search, submit)

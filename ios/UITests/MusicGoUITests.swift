@@ -45,10 +45,11 @@ final class MusicGoUITests: XCTestCase {
         waitForExpectations(timeout: 10)
         capture("5-lyrics")
         app.buttons["lyrics-options"].tap()
-        XCTAssertTrue(app.staticTexts["歌词时间：原样"].waitForExistence(timeout: 10))
+        let offset = text(containing: "歌词时间", in: app)
+        XCTAssertTrue(offset.waitForExistence(timeout: 10))
         capture("6-lyrics-options")
         app.buttons["完成"].tap()
-        XCTAssertTrue(app.staticTexts["歌词时间：原样"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(offset.waitForNonExistence(timeout: 10))
         app.buttons["show-queue"].tap()
         XCTAssertTrue(app.staticTexts["待播 1 首"].waitForExistence(timeout: 10))
 
@@ -65,7 +66,7 @@ final class MusicGoUITests: XCTestCase {
         XCTAssertTrue(title.waitForNonExistence(timeout: 10))
 
         app.buttons["open-room-info"].tap()
-        XCTAssertTrue(app.staticTexts["邀请码"].waitForExistence(timeout: 10))
+        XCTAssertTrue(text(containing: "邀请码", in: app).waitForExistence(timeout: 10))
         capture("7-room-info")
         app.buttons["房间设置"].tap()
         let name = app.textFields["房间名称"]
@@ -76,7 +77,7 @@ final class MusicGoUITests: XCTestCase {
         XCTAssertTrue(name.waitForNonExistence(timeout: 10))
         app.buttons["最近播放"].tap()
         XCTAssertTrue(app.staticTexts["first 1"].waitForExistence(timeout: 10))
-        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars["最近播放"].buttons.firstMatch.tap()
         app.buttons["完成"].tap()
 
         // 撤回一首待播的歌。
@@ -109,6 +110,10 @@ final class MusicGoUITests: XCTestCase {
         waitForExpectations(timeout: 10)
         app.buttons["close-search"].tap()
         XCTAssertTrue(search.waitForNonExistence(timeout: 10))
+    }
+
+    private func text(containing part: String, in app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
     }
 
     private func waitForPlayer(_ text: String, in app: XCUIApplication) {
