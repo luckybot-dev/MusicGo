@@ -13,6 +13,10 @@ settings:
 packages:
   MusicGoKit:
     path: MusicGoKit
+  # 歌词渲染。没有发布版本，固定到一个提交。
+  MelismaKit:
+    url: https://github.com/kmgcc/melismakit-ios
+    revision: 045a0a264cb26c2301bb587044d47a17d1e39a98
 targets:
   MusicGo:
     type: application
@@ -22,6 +26,8 @@ targets:
         excludes: ['**/*.md']
     dependencies:
       - package: MusicGoKit
+      - package: MelismaKit
+        products: [MelismaKit, MelismaKitSwiftUI]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.luckybot.musicgo
@@ -35,6 +41,8 @@ targets:
         CFBundleDevelopmentRegion: zh-Hans
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
+        # 让歌词在支持的机型上用 120 Hz 滚动
+        CADisableMinimumFrameDurationOnPhone: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait

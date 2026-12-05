@@ -8,14 +8,13 @@ import SwiftUI
 struct MiniPlayer: View {
     let session: RoomSession
     let entry: QueueEntry
-    let artwork: Artwork
     let onExpand: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
             Button(action: onExpand) {
                 HStack(spacing: 12) {
-                    ArtworkImage(image: artwork.image, cornerRadius: 7).frame(width: 40, height: 40)
+                    ArtworkImage(image: session.artwork.image, cornerRadius: 7).frame(width: 40, height: 40)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(entry.track.title).font(.subheadline.weight(.semibold))
                         Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -50,6 +49,7 @@ struct MiniPlayer: View {
     private var detail: String {
         switch session.player.state {
         case .playing, .idle: entry.track.artist
+        case .video: "打开播放页观看"
         default: session.player.state.text
         }
     }
@@ -87,7 +87,8 @@ extension RoomPlayer.State {
         case .playing: "正在本机播放"
         case .paused: "已暂停"
         case .off: "本机已静音"
-        case .unsupported: "这首歌暂时不能在 App 里播放，请用网页版收听"
+        case .video: "视频只在播放页打开时播放"
+        case .unsupported: "这首歌不能在 App 里播放"
         case .failed(let reason): reason
         }
     }

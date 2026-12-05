@@ -38,9 +38,17 @@ final class MusicGoUITests: XCTestCase {
         capture("4-player")
 
         app.buttons["show-lyrics"].tap()
-        let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "一起听歌")).firstMatch
-        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        // 歌词是一整块自绘的画面，读屏的值是正在唱的那一行。
+        let lyrics = app.descendants(matching: .any)["lyrics"].firstMatch
+        XCTAssertTrue(lyrics.waitForExistence(timeout: 10))
+        expectation(for: NSPredicate(format: "value CONTAINS %@", "一起听歌"), evaluatedWith: lyrics)
+        waitForExpectations(timeout: 10)
         capture("5-lyrics")
+        app.buttons["lyrics-options"].tap()
+        XCTAssertTrue(app.staticTexts["歌词时间：原样"].waitForExistence(timeout: 10))
+        capture("6-lyrics-options")
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.staticTexts["歌词时间：原样"].waitForNonExistence(timeout: 10))
         app.buttons["show-queue"].tap()
         XCTAssertTrue(app.staticTexts["待播 1 首"].waitForExistence(timeout: 10))
 
@@ -55,6 +63,29 @@ final class MusicGoUITests: XCTestCase {
         waitForPlayer("正在本机播放", in: app)
         app.buttons["close-player"].tap()
         XCTAssertTrue(title.waitForNonExistence(timeout: 10))
+
+        app.buttons["open-room-info"].tap()
+        XCTAssertTrue(app.staticTexts["邀请码"].waitForExistence(timeout: 10))
+        capture("7-room-info")
+        app.buttons["房间设置"].tap()
+        let name = app.textFields["房间名称"]
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        name.tap()
+        name.typeText("2")
+        app.buttons["保存"].tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 10))
+        app.buttons["最近播放"].tap()
+        XCTAssertTrue(app.staticTexts["first 1"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["完成"].tap()
+
+        // 撤回一首待播的歌。
+        order("third", in: app)
+        let queued = app.staticTexts["third 1"]
+        XCTAssertTrue(queued.waitForExistence(timeout: 10))
+        queued.swipeLeft()
+        app.buttons["撤回"].tap()
+        XCTAssertTrue(queued.waitForNonExistence(timeout: 10))
 
         // 重新打开后仍是登录状态。
         app.terminate()
@@ -74,6 +105,9 @@ final class MusicGoUITests: XCTestCase {
         XCTAssertTrue(result.waitForExistence(timeout: 10))
         if query == "first" { capture("2-search") }
         result.tap()
+        expectation(for: NSPredicate(format: "value == %@", "已点"), evaluatedWith: result)
+        waitForExpectations(timeout: 10)
+        app.buttons["close-search"].tap()
         XCTAssertTrue(search.waitForNonExistence(timeout: 10))
     }
 

@@ -7,7 +7,6 @@ import SwiftUI
 /// 完整的播放页：封面、歌词或队列，下面是控制。
 struct PlayerView: View {
     let session: RoomSession
-    let artwork: Artwork
 
     private enum Panel {
         case artwork, lyrics, queue
@@ -15,50 +14,105 @@ struct PlayerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var panel = Panel.artwork
+    /// 打开页面后才创建：里面有一个较重的原生视图，不能每次刷新都新建。
+    @State private var lyrics: LyricsModel?
+    @State private var isFindingAnother = false
+
+    private var artwork: Artwork { session.artwork }
 
     var body: some View {
         ZStack {
             ArtworkBackground(colors: artwork.colors).ignoresSafeArea()
             if let room = session.room, let entry = room.playback.entry {
-                content(room, entry)
+                GeometryReader { proxy in
+                    // iPad 横屏：左边播放，右边歌词或队列。
+                    if proxy.size.width > proxy.size.height, proxy.size.width > 800 {
+                        wide(room, entry)
+                    } else {
+                        narrow(room, entry).frame(maxWidth: .infinity)
+                    }
+                }
             }
         }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
+        .onAppear { lyrics = lyrics ?? LyricsModel(session: session) }
         .onChange(of: session.room?.playback.entry == nil) { _, isIdle in
             if isIdle { dismiss() }
         }
-        .noticeAlert(session)
+        .sheet(isPresented: $isFindingAnother) {
+            if let track = session.room?.playback.entry?.track {
+                SearchView(session: session, initialQuery: "\(track.title) \(track.artist)", initialSource: track.source)
+            }
+        }
+        .noticeAlert(session, isActive: !isFindingAnother)
     }
 
-    private func content(_ room: Room, _ entry: QueueEntry) -> some View {
+    private func narrow(_ room: Room, _ entry: QueueEntry) -> some View {
         VStack(spacing: 0) {
-            Button("收起", systemImage: "chevron.compact.down") { dismiss() }
-                .labelStyle(.iconOnly)
-                .font(.title.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.6))
-                .frame(width: 80, height: 36)
-                .accessibilityIdentifier("close-player")
-
-            Group {
-                switch panel {
-                case .artwork:
-                    // 暂停时封面缩小。
-                    ArtworkImage(image: artwork.image, cornerRadius: 12)
-                        .shadow(color: .black.opacity(0.3), radius: 16, y: 10)
-                        .scaleEffect(room.playback.status == .playing ? 1 : 0.8)
-                        .animation(.smooth, value: room.playback.status)
-                        .frame(maxHeight: .infinity)
-                case .lyrics:
-                    LyricsView(session: session, entryID: entry.id)
-                case .queue:
-                    queue(room)
-                }
+            closeButton
+            VStack(spacing: 12) {
+                // 视频必须看得见，所以看歌词和队列时也留在上面。
+                if entry.track.youTubeID != nil || panel == .artwork { media(room, entry) }
+                if panel != .artwork { side(room, entry) }
             }
             .transition(.opacity)
             .padding(.vertical, 12)
+            controls(room, entry, showsThumbnail: panel != .artwork && entry.track.youTubeID == nil)
+        }
+        .padding(.horizontal, 28)
+        .padding(.bottom, 12)
+        .frame(maxWidth: 560)
+    }
 
-            info(room, entry)
+    private func wide(_ room: Room, _ entry: QueueEntry) -> some View {
+        HStack(spacing: 48) {
+            VStack(spacing: 0) {
+                closeButton
+                media(room, entry).padding(.vertical, 12)
+                controls(room, entry, showsThumbnail: false)
+            }
+            .frame(maxWidth: 480)
+            side(room, entry).frame(maxWidth: .infinity)
+        }
+        .padding(.horizontal, 48)
+        .padding(.vertical, 12)
+    }
+
+    private var closeButton: some View {
+        Button("收起", systemImage: "chevron.compact.down") { dismiss() }
+            .labelStyle(.iconOnly)
+            .font(.title.weight(.semibold))
+            .foregroundStyle(.white.opacity(0.6))
+            .frame(width: 80, height: 36)
+            .accessibilityIdentifier("close-player")
+    }
+
+    @ViewBuilder private func media(_ room: Room, _ entry: QueueEntry) -> some View {
+        if let videoID = entry.track.youTubeID {
+            YouTubeView(session: session, entry: entry, videoID: videoID) { isFindingAnother = true }
+                .frame(maxHeight: panel == .artwork ? .infinity : nil)
+        } else {
+            // 暂停时封面缩小。
+            ArtworkImage(image: artwork.image, cornerRadius: 12)
+                .shadow(color: .black.opacity(0.3), radius: 16, y: 10)
+                .scaleEffect(room.playback.status == .playing ? 1 : 0.8)
+                .animation(.smooth, value: room.playback.status)
+                .frame(maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder private func side(_ room: Room, _ entry: QueueEntry) -> some View {
+        if panel == .queue {
+            queue(room)
+        } else if let lyrics {
+            LyricsPanel(session: session, model: lyrics, entry: entry)
+        }
+    }
+
+    private func controls(_ room: Room, _ entry: QueueEntry, showsThumbnail: Bool) -> some View {
+        VStack(spacing: 0) {
+            info(room, entry, showsThumbnail: showsThumbnail)
             TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                 ElasticSlider(
                     position: session.position, duration: room.playback.durationSec,
@@ -67,23 +121,20 @@ struct PlayerView: View {
             }
             .padding(.top, 18)
             buttons(room).padding(.vertical, 14)
-            footer
+            footer(room)
         }
-        .padding(.horizontal, 28)
-        .padding(.bottom, 12)
-        .frame(maxWidth: 560)
     }
 
-    private func info(_ room: Room, _ entry: QueueEntry) -> some View {
+    private func info(_ room: Room, _ entry: QueueEntry, showsThumbnail: Bool) -> some View {
         HStack(spacing: 12) {
-            if panel != .artwork {
+            if showsThumbnail {
                 ArtworkImage(image: artwork.image, cornerRadius: 8).frame(width: 52, height: 52)
             }
             VStack(alignment: .leading, spacing: 3) {
                 MarqueeText(entry.track.title)
                     .font(.title3.bold())
                     .accessibilityIdentifier("now-playing-title")
-                Text("\(entry.track.artist) · \(room.memberName(entry.requestedBy)) 点的")
+                Text("\(entry.track.artist) · \(room.requester(entry.requestedBy, onBehalfOf: entry.onBehalfOf))")
                     .lineLimit(1)
                     .foregroundStyle(.white.opacity(0.65))
             }
@@ -123,10 +174,10 @@ struct PlayerView: View {
         .frame(height: 68)
     }
 
-    private var footer: some View {
+    private func footer(_ room: Room) -> some View {
         HStack {
             panelButton(.lyrics, "歌词", "quote.bubble")
-            Text(session.player.state.text)
+            Text(status(room))
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.65))
                 .multilineTextAlignment(.center)
@@ -134,6 +185,12 @@ struct PlayerView: View {
                 .accessibilityIdentifier("player-state")
             panelButton(.queue, "待播", "list.bullet")
         }
+    }
+
+    private func status(_ room: Room) -> String {
+        if !session.isLive { return "正在重新连接…" }
+        if room.votes.count > 0 { return "切歌投票 \(room.votes.count) / \(room.votes.threshold)" }
+        return session.player.state.text
     }
 
     private func panelButton(_ target: Panel, _ title: String, _ icon: String) -> some View {
@@ -149,15 +206,19 @@ struct PlayerView: View {
     }
 
     private func queue(_ room: Room) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                Text("待播 \(room.queue.count) 首").font(.headline)
-                ForEach(room.queue) { entry in
-                    TrackRow(track: entry.track, detail: "\(room.memberName(entry.requestedBy)) 点的")
-                }
+        List {
+            Section {
+                QueueRows(session: session, room: room)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 7, leading: 0, bottom: 7, trailing: 0))
+                    .listRowSeparator(.hidden)
+            } header: {
+                Text("待播 \(room.queue.count) 首").font(.headline).foregroundStyle(.white)
+                    .listRowInsets(EdgeInsets())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
     }
 }

@@ -9,7 +9,8 @@ import UIKit
 final class RoomPlayer {
     enum State: Equatable {
         case idle, loading, playing, paused, off
-        /// 这首歌的音频不由服务端转发（如 YouTube）。
+        /// 由播放页里的 YouTube 播放器播放。
+        case video
         case unsupported
         case failed(String)
     }
@@ -17,11 +18,21 @@ final class RoomPlayer {
     private(set) var state = State.idle
     /// 本机是否出声。不影响房间里的其他人。
     var isListening = true {
-        didSet { update() }
+        didSet {
+            // 用户要求播放，就不管有没有被别的声音打断了。
+            if isListening { isInterrupted = false }
+            update()
+        }
     }
 
     /// 锁屏或耳机上按了「下一首」。
     @ObservationIgnored var onNext: (() -> Void)?
+    /// 锁屏或耳机上按了「播放」。
+    @ObservationIgnored var onPlay: (() -> Void)?
+    /// 锁屏上拖了进度。
+    @ObservationIgnored var onSeek: ((TimeInterval) -> Void)?
+    /// 服务端给不出音频，或音频放不了。网络不通不算。
+    @ObservationIgnored var onUnplayable: ((String) -> Void)?
 
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private let player = AVPlayer()
@@ -33,25 +44,48 @@ final class RoomPlayer {
     @ObservationIgnored private var tries = 0
     @ObservationIgnored private var failure: String?
     @ObservationIgnored private var hasEnded = false
+    /// 别的 App 或来电占用了声音。
     @ObservationIgnored private var isInterrupted = false
+    @ObservationIgnored private var cover: UIImage?
     @ObservationIgnored private var alignedAt = Date.distantPast
-    @ObservationIgnored private var backgroundTask = UIBackgroundTaskIdentifier.invalid
-    @ObservationIgnored private var usedBackgroundTime = false
+    @ObservationIgnored private let silence = try? AVAudioPlayer(data: RoomPlayer.silentWAV)
+    @ObservationIgnored private var hasSession = false
+    @ObservationIgnored private var retrySessionAt: Date?
+    @ObservationIgnored private var idleSince = Date.distantPast
+    @ObservationIgnored private var isAwaitingSong = false
 
     private static let maxTries = 3
     /// 与房间差多少秒才校准，以及两次校准至少隔多久。
     private static let maxDrift = 1.8
     private static let alignInterval = 5.0
+    /// 歌放完后，在后台等下一首多久。
+    private static let maxIdle: TimeInterval = 30 * 60
 
     init(client: APIClient) {
         self.client = client
     }
 
-    func follow(_ playback: Playback, clock: PlaybackClock, canSkip: Bool) {
+    /// 耳朵实际听到的进度。没有在出声时为 nil。
+    var heardPosition: TimeInterval? {
+        guard state == .playing, !hasEnded, player.timeControlStatus == .playing else { return nil }
+        return player.currentTime().seconds
+    }
+
+    func setCover(_ image: UIImage?) {
+        cover = image
+        updateNowPlaying()
+    }
+
+    func follow(_ playback: Playback, clock: PlaybackClock, canSkip: Bool, canControl: Bool) {
         activate()
-        MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = canSkip && playback.entry != nil
+        let remote = MPRemoteCommandCenter.shared()
+        remote.nextTrackCommand.isEnabled = canSkip && playback.entry != nil
+        remote.changePlaybackPositionCommand.isEnabled = canControl && playback.durationSec != nil
         let changedEntry = playback.entry?.id != self.playback?.entry?.id
         let jumped = playback.basePositionSec != self.playback?.basePositionSec
+        let started = playback.status == .playing && (changedEntry || self.playback?.status != .playing)
+        if playback.entry == nil, self.playback?.entry != nil { idleSince = Date() }
+        if started { resumeIfQuiet() }
         self.playback = playback
         self.clock = clock
         if changedEntry {
@@ -72,11 +106,24 @@ final class RoomPlayer {
         let remote = MPRemoteCommandCenter.shared()
         remote.playCommand.removeTarget(nil)
         remote.pauseCommand.removeTarget(nil)
+        remote.togglePlayPauseCommand.removeTarget(nil)
         remote.nextTrackCommand.removeTarget(nil)
+        remote.changePlaybackPositionCommand.removeTarget(nil)
         playback = nil
+        idleSince = .distantPast
+        cover = nil
         load()
         update()
+        hasSession = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    /// 网络恢复后，再试一次刚才没放成的歌。
+    func retry() {
+        guard failure != nil else { return }
+        tries = 0
+        load()
+        update()
     }
 
     // MARK: 播放
@@ -98,9 +145,10 @@ final class RoomPlayer {
                 player.replaceCurrentItem(with: AVPlayerItem(url: url))
             } catch {
                 guard !Task.isCancelled else { return }
-                // 服务端明确拒绝的，再试也一样。
-                let refused = (error as? APIError).map { (400..<500).contains($0.status) && $0.status != 429 } ?? false
-                failed(error, retry: !refused)
+                let refusal = error as? APIError
+                // 刚好切歌了，新的状态马上就到。
+                guard refusal?.code != "stale_entry" else { return }
+                failed(error, retry: refusal?.isRefusal != true)
             }
         }
     }
@@ -108,21 +156,28 @@ final class RoomPlayer {
     private func failed(_ error: Error?, retry: Bool) {
         if retry, tries < Self.maxTries {
             load()
-        } else {
-            player.replaceCurrentItem(with: nil)
-            failure = error?.localizedDescription ?? "音频无法播放"
+            return
         }
+        player.replaceCurrentItem(with: nil)
+        failure = error?.localizedDescription ?? "音频无法播放"
+        if !(error is URLError), let entry = playback?.entry { onUnplayable?(entry.id) }
     }
 
     private func align() {
         guard let playback, let item = player.currentItem, item.status == .readyToPlay else { return }
         alignedAt = Date()
         let target = clock.position(of: playback)
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        let tolerance = CMTime(seconds: 0.1, preferredTimescale: 600)
+        player.seek(
+            to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: tolerance, toleranceAfter: tolerance)
     }
 
     /// 让播放器符合房间状态。每半秒执行一次，状态变化时也会执行。
     private func update() {
+        if let retrySessionAt, Date() >= retrySessionAt {
+            self.retrySessionAt = nil
+            resumeIfQuiet()
+        }
         let next = advance()
         keepAwakeBetweenSongs()
         guard next != state else { return }
@@ -130,31 +185,71 @@ final class RoomPlayer {
         updateNowPlaying()
     }
 
-    /// 没有声音时，后台的 App 很快会被挂起。换歌和加载时申请一点时间，好接上下一首。
+    /// 没有声音时，后台的 App 几秒后就会被挂起，接不上下一首。
+    /// 换歌、加载和等人点歌时放一段无声音频，让 App 继续运行。
     private func keepAwakeBetweenSongs() {
-        let isSilent = hasEnded || player.timeControlStatus != .playing
-        let isWaiting = isListening && !isInterrupted && failure == nil && isSilent
-            && playback?.status == .playing && playback?.entry?.track.isStreamable == true
-        if !isWaiting {
-            endBackgroundTask()
-            usedBackgroundTime = false
-        } else if backgroundTask == .invalid, !usedBackgroundTime {
-            usedBackgroundTime = true
-            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "next-song") { [weak self] in
-                MainActor.assumeIsolated { self?.endBackgroundTask() }
-            }
+        let isLoading = playback?.status == .playing && playback?.entry?.track.isStreamable == true
+            && failure == nil && (hasEnded || player.timeControlStatus != .playing)
+        // 只有刚才在放歌才等，免得一打开空房间就停掉别的 App 的声音。
+        let isAwaiting = playback != nil && playback?.entry == nil && hasSession
+            && Date().timeIntervalSince(idleSince) < Self.maxIdle
+        let isNeeded = isListening && !isInterrupted && (isLoading || isAwaiting)
+        if isNeeded, silence?.isPlaying == false {
+            if takeSession() { silence?.play() }
+        } else if !isNeeded, silence?.isPlaying == true {
+            silence?.pause()
+        }
+        if isAwaitingSong != (isNeeded && isAwaiting) {
+            isAwaitingSong.toggle()
+            updateNowPlaying()
         }
     }
 
-    private func endBackgroundTask() {
-        guard backgroundTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(backgroundTask)
-        backgroundTask = .invalid
+    /// 一秒钟的无声音频：8 kHz、单声道、16 位。
+    private static let silentWAV: Data = {
+        func bytes<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+        let length: UInt32 = 16000
+        var wav = Data("RIFF".utf8)
+        wav += bytes(36 + length)
+        wav += Data("WAVEfmt ".utf8)
+        wav += bytes(UInt32(16))
+        wav += bytes(UInt16(1))  // PCM
+        wav += bytes(UInt16(1))
+        wav += bytes(UInt32(8000))
+        wav += bytes(length)
+        wav += bytes(UInt16(2))
+        wav += bytes(UInt16(16))
+        wav += Data("data".utf8)
+        wav += bytes(length)
+        wav += Data(count: Int(length))
+        return wav
+    }()
+
+    /// 取得系统的声音输出。拿不到（如正在通话）就当作被打断，过几秒再试。
+    private func takeSession() -> Bool {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback)
+            try session.setActive(true)
+            hasSession = true
+            retrySessionAt = nil
+            return true
+        } catch {
+            isInterrupted = true
+            retrySessionAt = Date().addingTimeInterval(5)
+            return false
+        }
+    }
+
+    /// 「打断已结束」的通知不一定会来。回到 App 或开始放新歌时，只要没有别的声音就接着放。
+    private func resumeIfQuiet() {
+        guard isInterrupted, !AVAudioSession.sharedInstance().isOtherAudioPlaying else { return }
+        isInterrupted = false
     }
 
     private func advance() -> State {
         guard let playback, let entry = playback.entry else { return .idle }
-        guard entry.track.isStreamable else { return .unsupported }
+        guard entry.track.isStreamable else { return entry.track.youTubeID == nil ? .unsupported : .video }
         if let item = player.currentItem, item.status == .failed {
             failed(item.error, retry: true)
         }
@@ -176,8 +271,7 @@ final class RoomPlayer {
         if hasEnded { return .playing }
 
         if player.rate == 0 {
-            try? AVAudioSession.sharedInstance().setCategory(.playback)
-            try? AVAudioSession.sharedInstance().setActive(true)
+            guard takeSession() else { return .paused }
             align()
             player.play()
         } else if player.timeControlStatus == .playing,
@@ -193,6 +287,7 @@ final class RoomPlayer {
 
     private func activate() {
         guard ticker == nil else { return }
+        silence?.numberOfLoops = -1
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
@@ -206,9 +301,29 @@ final class RoomPlayer {
                 [weak self] note in
                 let began = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
                     == AVAudioSession.InterruptionType.began.rawValue
+                // App 被挂起过，回来时系统会补发一次「打断开始」，但永远没有对应的「结束」。这时没有别人占用声音。
+                let wasSuspended = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt == 1
                 MainActor.assumeIsolated {
-                    self?.isInterrupted = began
+                    guard let self else { return }
+                    if began { self.hasSession = false }
+                    self.isInterrupted = began && !wasSuspended
+                    self.update()
+                }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.resumeIfQuiet()
                     self?.update()
+                }
+            },
+            // 系统的音频服务重启后，原来的播放内容都作废了。
+            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.hasSession = false
+                    self?.tries = 0
+                    self?.load()
                 }
             },
             // 拔掉耳机后不要改用扬声器继续放。
@@ -225,7 +340,21 @@ final class RoomPlayer {
         // 锁屏上的播放、暂停只管本机，不会让整个房间停下来；「下一首」是切整个房间的歌。
         let remote = MPRemoteCommandCenter.shared()
         remote.playCommand.addTarget { @Sendable [weak self] _ in
-            Task { @MainActor in self?.isListening = true }
+            Task { @MainActor in self?.play() }
+            return .success
+        }
+        remote.togglePlayPauseCommand.addTarget { @Sendable [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.state == .playing { self.isListening = false } else { self.play() }
+            }
+            return .success
+        }
+        remote.changePlaybackPositionCommand.addTarget { @Sendable [weak self] event in
+            guard let position = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else {
+                return .commandFailed
+            }
+            Task { @MainActor in self?.onSeek?(position) }
             return .success
         }
         remote.pauseCommand.addTarget { @Sendable [weak self] _ in
@@ -238,9 +367,15 @@ final class RoomPlayer {
         }
     }
 
+    private func play() {
+        isListening = true
+        onPlay?()
+    }
+
     private func updateNowPlaying() {
+        let center = MPNowPlayingInfoCenter.default()
         guard let playback, let track = playback.entry?.track, track.isStreamable else {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            center.nowPlayingInfo = isAwaitingSong ? [MPMediaItemPropertyTitle: "等人点下一首"] : nil
             return
         }
         var info: [String: Any] = [
@@ -250,6 +385,12 @@ final class RoomPlayer {
             MPNowPlayingInfoPropertyPlaybackRate: state == .playing ? 1.0 : 0.0,
         ]
         info[MPMediaItemPropertyPlaybackDuration] = playback.durationSec
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        info[MPMediaItemPropertyArtwork] = cover.map(Self.artwork)
+        center.nowPlayingInfo = info
+    }
+
+    /// 系统在别的线程上取图，所以闭包不能属于主线程。
+    private nonisolated static func artwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
     }
 }

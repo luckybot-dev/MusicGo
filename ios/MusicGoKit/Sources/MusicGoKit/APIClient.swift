@@ -8,12 +8,20 @@ public struct APIError: Error, Sendable, Equatable, LocalizedError {
     public let status: Int
     public let code: String
     public let message: String
+    /// 限流时，多少秒后可以再试。
+    public let retryAfter: Double?
+    private let limit: Int?
 
     init(status: Int, body: Data) {
         struct Body: Decodable {
             struct Detail: Decodable {
+                struct Details: Decodable {
+                    let retryAfterSeconds: Double?
+                    let limit: Int?
+                }
                 let code: String
                 let message: String
+                let details: Details?
             }
             let error: Detail
         }
@@ -21,6 +29,8 @@ public struct APIError: Error, Sendable, Equatable, LocalizedError {
         self.status = status
         code = detail?.code ?? "internal"
         message = detail?.message ?? "服务器返回了错误（HTTP \(status)）"
+        retryAfter = detail?.details?.retryAfterSeconds
+        limit = detail?.details?.limit
     }
 
     public var errorDescription: String? {
@@ -28,9 +38,16 @@ public struct APIError: Error, Sendable, Equatable, LocalizedError {
         case "unauthorized": "登录凭据无效或已吊销，请重新粘贴进入链接"
         case "stale_entry": "歌曲已经切换了"
         case "duplicate_track": "这首歌已在待播队列中"
+        case "invite_invalid": "邀请码无效，请向房主要最新的邀请码"
+        case "queue_limit_exceeded": limit.map { "你的待播歌曲已达上限（\($0) 首）" } ?? message
+        case "unsupported_url": "认不出这个链接，请换一个，或改用歌名搜索"
+        case "rate_limited": retryAfter.map { "操作太频繁，请 \(Int($0.rounded(.up))) 秒后再试" } ?? message
         default: message
         }
     }
+
+    /// 服务端明确拒绝的，再试也一样。
+    public var isRefusal: Bool { (400..<500).contains(status) && status != 429 }
 
     /// 重试也没用：凭据失效、不是成员，或房间不存在。
     public var endsSession: Bool { ["unauthorized", "forbidden", "not_found"].contains(code) }
@@ -68,6 +85,18 @@ public struct APIClient: Sendable {
         return response.room
     }
 
+    /// 账号所在的房间。
+    public func roomIDs() async throws -> [String] {
+        struct Response: Decodable {
+            struct Summary: Decodable {
+                let id: String
+            }
+            let rooms: [Summary]
+        }
+        let response: Response = try await get("/v1/rooms")
+        return response.rooms.map(\.id)
+    }
+
     public func sources() async throws -> [Source] {
         struct Response: Decodable {
             let sources: [Source]
@@ -88,7 +117,21 @@ public struct APIClient: Sendable {
         try await get("\(roomPath)/lyrics", query: ["entry_id": entryID])
     }
 
+    /// 在 LRCLIB 上手动找歌词。直接访问第三方网站，不带房间的令牌。
+    public func searchLRCLIB(_ query: String) async throws -> [LRCLIBRecord] {
+        var parts = URLComponents(string: "https://lrclib.net/api/search")!
+        parts.setQuery(["q": query])
+        let (data, response) = try await session.data(from: parts.url!)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return try JSONDecoder().decode([LRCLIBRecord].self, from: data).filter { $0.lyrics.status == .found }
+    }
+
     // MARK: 点歌与播放
+
+    /// 认出链接是哪首歌，不点歌。
+    public func resolve(url: String) async throws -> Track {
+        try await post("/v1/tracks/resolve", ["url": url])
+    }
 
     @discardableResult
     public func enqueue(_ track: Track) async throws -> QueueEntry {
@@ -108,6 +151,20 @@ public struct APIClient: Sendable {
         return response.entry
     }
 
+    public func retract(_ entryID: String) async throws {
+        try await change("DELETE", "\(roomPath)/queue/\(entryID)")
+    }
+
+    /// `position` 是移动后在待播队列里的下标。
+    public func move(_ entryID: String, to position: Int) async throws {
+        try await change("POST", "\(roomPath)/queue/\(entryID)/move", ["position": position])
+    }
+
+    /// 本机放不了这首歌。等于投一票切歌。
+    public func reportUnplayable(_ entryID: String) async throws {
+        try await act("unplayable", ["entry_id": entryID])
+    }
+
     public func skip(_ entryID: String) async throws {
         try await act("skip", ["entry_id": entryID])
     }
@@ -122,7 +179,7 @@ public struct APIClient: Sendable {
             let entry_id: String
             let position_sec: Double
         }
-        let _: Ignored = try await post("\(roomPath)/playback/seek", Body(entry_id: entryID, position_sec: position))
+        try await change("POST", "\(roomPath)/playback/seek", Body(entry_id: entryID, position_sec: position))
     }
 
     public func pause() async throws { try await act("pause", [:]) }
@@ -153,6 +210,44 @@ public struct APIClient: Sendable {
         return request
     }
 
+    // MARK: 房间管理
+
+    public func join(inviteCode: String) async throws {
+        try await change("POST", "\(roomPath)/join", ["invite_code": inviteCode])
+    }
+
+    public func resetInvite() async throws {
+        try await change("POST", "\(roomPath)/invite/reset")
+    }
+
+    public func setRole(_ role: Role, of userID: String) async throws {
+        try await change("POST", "\(roomPath)/members/\(userID)/role", ["role": role])
+    }
+
+    public func kick(_ userID: String) async throws {
+        try await change("POST", "\(roomPath)/members/\(userID)/kick")
+    }
+
+    public func transferOwner(to userID: String) async throws {
+        try await change("POST", "\(roomPath)/owner/transfer", ["user_id": userID])
+    }
+
+    public func update(name: String, settings: RoomSettings) async throws {
+        struct Body: Encodable {
+            let name: String
+            let settings: RoomSettings
+
+            enum Key: CodingKey { case name }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: Key.self)
+                try container.encode(name, forKey: .name)
+                try settings.encode(to: encoder)
+            }
+        }
+        try await change("PATCH", "\(roomPath)/settings", Body(name: name, settings: settings))
+    }
+
     // MARK: 请求
 
     private var roomPath: String { "/v1/rooms/\(link.roomID)" }
@@ -160,7 +255,12 @@ public struct APIClient: Sendable {
     private struct Ignored: Decodable {}
 
     private func act(_ action: String, _ body: [String: String]) async throws {
-        let _: Ignored = try await post("\(roomPath)/playback/\(action)", body)
+        try await change("POST", "\(roomPath)/playback/\(action)", body)
+    }
+
+    /// 只关心成不成功的写请求。
+    private func change(_ method: String, _ path: String, _ body: some Encodable = [String: String]()) async throws {
+        let _: Ignored = try await write(method, path, body)
     }
 
     private func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T {
@@ -168,9 +268,13 @@ public struct APIClient: Sendable {
     }
 
     private func post<T: Decodable>(_ path: String, _ body: some Encodable) async throws -> T {
+        try await write("POST", path, body)
+    }
+
+    private func write<T: Decodable>(_ method: String, _ path: String, _ body: some Encodable) async throws -> T {
         var request = request(path)
-        request.httpMethod = "POST"
-        request.httpBody = try JSONEncoder().encode(body)
+        request.httpMethod = method
+        request.httpBody = try JSON.encoder.encode(body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(UUID().uuidString, forHTTPHeaderField: "Idempotency-Key")
         return try await send(request)
@@ -180,9 +284,7 @@ public struct APIClient: Sendable {
         var parts = URLComponents(url: link.server, resolvingAgainstBaseURL: false)!
         parts.path = path
         if !query.isEmpty {
-            parts.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
-            // URLComponents 不转义 +，而服务端会把它当成空格。
-            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            parts.setQuery(query)
         }
         var request = URLRequest(url: parts.url!, timeoutInterval: 20)
         request.setValue("Bearer \(link.token)", forHTTPHeaderField: "Authorization")
@@ -194,5 +296,13 @@ public struct APIClient: Sendable {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw APIError(status: status, body: data) }
         return try JSON.decoder.decode(T.self, from: data)
+    }
+}
+
+extension URLComponents {
+    fileprivate mutating func setQuery(_ query: [String: String]) {
+        queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+        // URLComponents 不转义 +，而服务端会把它当成空格。
+        percentEncodedQuery = percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     }
 }

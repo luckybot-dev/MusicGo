@@ -21,10 +21,21 @@ import Testing
         #expect(try EntryLink("http://localhost:8870/rooms/r_1#token=t").server.absoluteString == "http://localhost:8870")
     }
 
+    @Test func roomIsOptionalAndInviteIsKept() throws {
+        #expect(try EntryLink("https://musicgo.example.com/#token=t").roomID.isEmpty)
+        let link = try EntryLink("https://musicgo.example.com/rooms/r_1?invite=Ab3xK9mQ#token=t")
+        #expect(link.roomID == "r_1" && link.inviteCode == "Ab3xK9mQ")
+    }
+
+    /// 以前存在钥匙串里的链接没有邀请码。
+    @Test func readsStoredLinks() throws {
+        let old = #"{"server":"https://musicgo.example.com","roomID":"r_1","token":"t"}"#
+        #expect(try JSONDecoder().decode(EntryLink.self, from: Data(old.utf8)).roomID == "r_1")
+    }
+
     @Test func explainsWhatIsMissing() {
         #expect(throws: EntryLink.Problem.notALink) { try EntryLink("mgt_a") }
         #expect(throws: EntryLink.Problem.notALink) { try EntryLink("") }
-        #expect(throws: EntryLink.Problem.missingRoom) { try EntryLink("https://musicgo.example.com/#token=t") }
         #expect(throws: EntryLink.Problem.missingToken) { try EntryLink("https://musicgo.example.com/rooms/r_1") }
     }
 }
@@ -33,9 +44,11 @@ import Testing
     // 取自真实服务端的响应。
     static let room = """
         {"id":"r_1","name":"test","revision":4,"created_at":"2026-12-05T00:45:00.144804454Z","invite_code":"x",
-        "settings":{"name":"test","vote_ratio":0.5},
+        "settings":{"name":"test","vote_ratio":0.5,"max_pending_human":5,"max_pending_agent":2,"order_mode":"fair",
+        "auto_advance_grace_seconds":3},
         "members":[{"user_id":"u_1","name":"iOS","kind":"human","role":"owner","joined_at":"2026-12-05T00:45:00.144804454Z"},
-        {"user_id":"u_2","name":"B","kind":"human","role":"member","joined_at":"2026-12-05T00:45:00Z"}],
+        {"user_id":"u_2","name":"B","kind":"human","role":"member","joined_at":"2026-12-05T00:45:00Z"},
+        {"user_id":"u_3","name":"C","kind":"agent","role":"admin","joined_at":"2026-12-05T00:45:00Z"}],
         "queue":[],"playback":{"entry_id":"e_1","entry":{"id":"e_1","track":{"source":"fake","source_id":"song1",
         "title":"Fake","artist":"A","duration_sec":null,"cover_url":"","url":"fake://track/song1",
         "capabilities":{"background_playback":true}},"requested_by":"u_2","queued_at":"2026-12-05T00:45:00.167982579Z"},
@@ -51,7 +64,25 @@ import Testing
         #expect(room.playback.entry?.track.cover == nil)
         #expect(room.canControl("u_1") && room.canSkip("u_1"))
         #expect(!room.canControl("u_2") && room.canSkip("u_2"))
-        #expect(!room.canSkip("u_3"))
+        #expect(!room.canSkip("u_4") && !room.isOwner("u_3"))
+        #expect(room.pendingLimit("u_1") == nil && room.pendingLimit("u_2") == 5 && room.pendingLimit("u_3") == 2)
+        #expect(room.requester("u_3", onBehalfOf: "u_2") == "C（AI）代B 点的")
+        #expect(room.requester("u_2", onBehalfOf: "") == "B 点的")
+    }
+
+    @Test func coversUseHTTPS() throws {
+        let text = #"{"source":"s","source_id":"1","title":"","artist":"","duration_sec":null,"cover_url":"http://img.example.com/a.jpg?x=1","url":"","capabilities":{}}"#
+        let track = try JSON.decoder.decode(Track.self, from: Data(text.utf8))
+        #expect(track.cover?.absoluteString == "https://img.example.com/a.jpg?x=1")
+    }
+
+    @Test func settingsUseTheServersNames() throws {
+        let settings = RoomSettings(
+            voteRatio: 0.5, maxPendingHuman: 5, maxPendingAgent: 2, orderMode: .fifo, autoAdvanceGraceSeconds: 3)
+        let text = String(decoding: try JSON.encoder.encode(settings), as: UTF8.self)
+        for field in ["\"vote_ratio\":0.5", "\"max_pending_human\":5", "\"order_mode\":\"fifo\"", "\"auto_advance_grace_seconds\":3"] {
+            #expect(text.contains(field))
+        }
     }
 
     @Test func idlePlayback() throws {
@@ -69,6 +100,9 @@ import Testing
     @Test func errors() {
         let error = APIError(status: 403, body: Data(#"{"error":{"code":"forbidden","message":"不是房间成员"}}"#.utf8))
         #expect(error.endsSession && error.localizedDescription == "不是房间成员")
+        let limited = APIError(
+            status: 429, body: Data(#"{"error":{"code":"rate_limited","message":"","details":{"retry_after_seconds":8}}}"#.utf8))
+        #expect(limited.localizedDescription.contains("8 秒") && !limited.isRefusal)
         #expect(!APIError(status: 502, body: Data("<html>".utf8)).endsSession)
     }
 
@@ -123,27 +157,43 @@ import Testing
          "words":[{"text":"hello","start_ms":4000,"end_ms":5000},{"text":"world","start_ms":5000,"end_ms":6000}]}]}
         """
 
-    @Test func followsThePosition() throws {
+    @Test func wordsCoverTheWholeLine() throws {
         let lyrics = try JSON.decoder.decode(Lyrics.self, from: Data(Self.found.utf8))
-        #expect(lyrics.isSynced)
-        #expect(lyrics.lineIndex(at: 0.5) == nil)
-        #expect(lyrics.lineIndex(at: 1) == 0)
-        #expect(lyrics.lineIndex(at: 3.5) == 0)
-        #expect(lyrics.lineIndex(at: 99) == 1)
+        #expect(lyrics.isSynced && lyrics.sourceName == "网易云音乐")
+        #expect(lyrics.lines[0].timedWords.map(\.text) == ["春", "日影"])
+        // 逐字内容里没有空格，要从原文补回来。
+        #expect(lyrics.lines[1].timedWords.map(\.text) == ["hello ", "world"])
     }
 
-    @Test func highlightsSungWords() throws {
-        let lines = try JSON.decoder.decode(Lyrics.self, from: Data(Self.found.utf8)).lines
-        #expect(lines[0].sungPrefix(at: 0.5) == "")
-        #expect(lines[0].sungPrefix(at: 1.2) == "春")
-        #expect(lines[0].sungPrefix(at: 2) == "春日影")
-        // 逐字内容拼不回原文时整行高亮，不能丢字。
-        #expect(lines[1].sungPrefix(at: 4.5) == "hello world")
+    @Test func ignoresWordsThatDoNotMatch() {
+        func words(_ text: String, _ words: [String], timed: Bool = true) -> [String] {
+            let timedWords = words.map { LyricLine.Word(text: $0, startMs: 0, endMs: 1) }
+            return LyricLine(atMs: 0, endMs: 1, text: text, translation: "", timed: timed, words: timedWords).timedWords.map(\.text)
+        }
+        #expect(words("春日影", ["春", "影"]).isEmpty)
+        #expect(words("春日影", ["春日"]).isEmpty)
+        #expect(words("春日影", ["春日影"], timed: false).isEmpty)
+        #expect(words("a b", ["a", " ", "b"]) == ["a ", "b"])
+    }
+
+    @Test func parsesLRC() {
+        let lyrics = Lyrics(
+            lrc: "[ti:x]\n[offset:500]\n[00:03.50][00:10]合唱\n[00:01.00]hello\n[00:01.00]你好\n[00:02.00]", plain: nil, source: "lrclib")
+        #expect(lyrics.lines.map(\.atMs) == [500, 3000, 9500])
+        #expect(lyrics.lines.map(\.endMs) == [3000, 9500, 14500])
+        #expect(lyrics.lines.map(\.text) == ["hello", "合唱", "合唱"])
+        #expect(lyrics.lines[0].translation == "你好")
+    }
+
+    @Test func plainLyricsHaveNoTimeline() {
+        let lyrics = Lyrics(lrc: nil, plain: "a\n\nb", source: "lrclib")
+        #expect(lyrics.lines.count == 2 && !lyrics.isSynced)
+        #expect(Lyrics(lrc: "", plain: " ", source: "").status == .none)
     }
 
     @Test func missing() throws {
         let text = #"{"entry_id":"e_1","status":"unavailable","source":"","lines":[]}"#
         let lyrics = try JSON.decoder.decode(Lyrics.self, from: Data(text.utf8))
-        #expect(lyrics.status == .unavailable && !lyrics.isSynced && lyrics.lineIndex(at: 5) == nil)
+        #expect(lyrics.status == .unavailable && !lyrics.isSynced)
     }
 }

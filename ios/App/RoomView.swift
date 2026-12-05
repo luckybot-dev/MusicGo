@@ -5,10 +5,10 @@ struct RoomView: View {
     let session: RoomSession
     let onLeave: () -> Void
 
-    @State private var artwork = Artwork()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isSearching = false
     @State private var isPlayerOpen = false
-    @State private var isConfirmingLeave = false
+    @State private var isShowingInfo = false
     @Namespace private var transition
 
     private var current: QueueEntry? { session.endedReason == nil ? session.room?.playback.entry : nil }
@@ -33,7 +33,8 @@ struct RoomView: View {
             .navigationTitle(session.room?.name ?? "MusicGo")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("退出", systemImage: "rectangle.portrait.and.arrow.right") { isConfirmingLeave = true }
+                    Button("房间", systemImage: "person.2") { isShowingInfo = true }
+                        .accessibilityIdentifier("open-room-info")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("点歌", systemImage: "plus") { isSearching = true }
@@ -43,7 +44,7 @@ struct RoomView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 if let current {
-                    MiniPlayer(session: session, entry: current, artwork: artwork) { isPlayerOpen = true }
+                    MiniPlayer(session: session, entry: current) { isPlayerOpen = true }
                         .matchedTransitionSource(id: "player", in: transition)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 6)
@@ -51,25 +52,23 @@ struct RoomView: View {
                 }
             }
         }
-        .sheet(isPresented: $isSearching) { SearchView(client: session.client) }
+        .sheet(isPresented: $isSearching) { SearchView(session: session) }
+        .sheet(isPresented: $isShowingInfo) { RoomInfoView(session: session, onLeave: onLeave) }
         .fullScreenCover(isPresented: $isPlayerOpen) {
-            PlayerView(session: session, artwork: artwork)
+            PlayerView(session: session)
                 .navigationTransition(.zoom(sourceID: "player", in: transition))
         }
-        .confirmationDialog("退出后要重新粘贴进入链接", isPresented: $isConfirmingLeave, titleVisibility: .visible) {
-            Button("退出", role: .destructive, action: onLeave)
-        }
-        .noticeAlert(session, isActive: !isPlayerOpen)
+        .noticeAlert(session, isActive: !isPlayerOpen && !isShowingInfo && !isSearching)
         .task { session.start() }
-        .task(id: current?.track.cover) { await artwork.load(current?.track.cover) }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { session.wake() }
+        }
     }
 
     private func queue(_ room: Room) -> some View {
         List {
             Section {
-                ForEach(room.queue) { entry in
-                    TrackRow(track: entry.track, detail: "\(room.memberName(entry.requestedBy)) 点的")
-                }
+                QueueRows(session: session, room: room)
             } header: {
                 HStack {
                     Text("待播 \(room.queue.count) 首")
@@ -88,41 +87,5 @@ struct RoomView: View {
                     description: Text("点右上角的 + 点一首"))
             }
         }
-    }
-}
-
-struct TrackRow: View {
-    let track: Track
-    let detail: String
-
-    var body: some View {
-        HStack(spacing: 12) {
-            CoverView(url: track.cover).frame(width: 48, height: 48)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(track.title).lineLimit(1)
-                Text([track.artist, detail].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-    }
-}
-
-private struct CoverView: View {
-    let url: URL?
-
-    var body: some View {
-        // 先占住方形，图片再大也只能填满它。
-        Color(.systemGray5)
-            .overlay {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Image(systemName: "music.note").foregroundStyle(.secondary)
-                }
-            }
-            .clipShape(.rect(cornerRadius: 7))
-            .accessibilityHidden(true)
     }
 }

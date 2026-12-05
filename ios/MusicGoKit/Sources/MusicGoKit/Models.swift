@@ -2,6 +2,14 @@ import Foundation
 
 // 字段含义见 docs/api.md。这里只声明客户端用到的字段。
 
+public enum Role: String, Codable, Sendable {
+    case owner, admin, member
+}
+
+public enum UserKind: String, Codable, Sendable {
+    case human, agent
+}
+
 public struct User: Codable, Sendable, Equatable {
     public let id: String
     public let name: String
@@ -24,17 +32,36 @@ public struct Track: Codable, Sendable, Equatable, Identifiable {
     public let artist: String
     public let durationSec: Double?
     public let coverUrl: String
+    public let url: String
     public let capabilities: Capabilities
 
     public var id: String { "\(source)/\(sourceId)" }
     public var isStreamable: Bool { capabilities.audioStream == true }
-    public var cover: URL? { coverUrl.isEmpty ? nil : URL(string: coverUrl) }
+    /// 只能用 YouTube 官方的内嵌播放器播放。
+    public var youTubeID: String? { source == "youtube" ? sourceId : nil }
+
+    /// 有的音源给的是 http 地址，系统不允许加载；这些图床都支持 https。
+    public var cover: URL? {
+        guard !coverUrl.isEmpty, var parts = URLComponents(string: coverUrl) else { return nil }
+        if parts.scheme == "http" { parts.scheme = "https" }
+        return parts.url
+    }
 }
 
 public struct QueueEntry: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let track: Track
     public let requestedBy: String
+    public let onBehalfOf: String?
+}
+
+public struct HistoryItem: Codable, Sendable, Equatable, Identifiable {
+    public let entryId: String
+    public let track: Track
+    public let requestedBy: String
+    public let onBehalfOf: String?
+
+    public var id: String { entryId }
 }
 
 public struct Playback: Codable, Sendable, Equatable {
@@ -50,10 +77,13 @@ public struct Playback: Codable, Sendable, Equatable {
     public let baseAt: Date?
 }
 
-public struct Member: Codable, Sendable, Equatable {
+public struct Member: Codable, Sendable, Equatable, Identifiable {
     public let userId: String
     public let name: String
-    public let role: String
+    public let kind: UserKind
+    public let role: Role
+
+    public var id: String { userId }
 }
 
 public struct Votes: Codable, Sendable, Equatable {
@@ -62,28 +92,76 @@ public struct Votes: Codable, Sendable, Equatable {
     public let voters: [String]
 }
 
+public struct RoomSettings: Codable, Sendable, Equatable {
+    public enum OrderMode: String, Codable, Sendable, CaseIterable {
+        case fair, fifo
+    }
+
+    public var voteRatio: Double
+    public var maxPendingHuman: Int
+    public var maxPendingAgent: Int
+    public var orderMode: OrderMode
+    public var autoAdvanceGraceSeconds: Int
+}
+
 public struct Room: Codable, Sendable, Equatable {
     public let id: String
     public let name: String
     public let revision: Int
+    /// 只有房主和管理员能看到。
+    public let inviteCode: String?
+    public let settings: RoomSettings
     public let members: [Member]
-    public let queue: [QueueEntry]
+    public var queue: [QueueEntry]
     public let playback: Playback
     public let votes: Votes
     public let online: [String]
+    public let sourceUrl: String?
+    public let history: [HistoryItem]
 
-    public func memberName(_ userID: String) -> String {
-        members.first { $0.userId == userID }?.name ?? "已离开的成员"
+    public func member(_ userID: String) -> Member? {
+        members.first { $0.userId == userID }
     }
 
-    /// 暂停、继续只有房主和管理员能用。
+    public func memberName(_ userID: String) -> String {
+        member(userID)?.name ?? "已离开的成员"
+    }
+
+    /// 「小明 点的」；AI 代人点歌时是「助手（AI）代小明 点的」。
+    public func requester(_ userID: String, onBehalfOf: String?) -> String {
+        var name = memberName(userID)
+        if member(userID)?.kind == .agent { name += "（AI）" }
+        if let onBehalfOf, !onBehalfOf.isEmpty { name += "代\(memberName(onBehalfOf))" }
+        return "\(name) 点的"
+    }
+
+    // MARK: 权限，见 docs/api.md 的权限矩阵
+
+    public func isOwner(_ userID: String) -> Bool { member(userID)?.role == .owner }
+
+    /// 暂停、继续、跳转、调整顺序，只有房主和管理员能用。
     public func canControl(_ userID: String) -> Bool {
-        members.contains { $0.userId == userID && ($0.role == "owner" || $0.role == "admin") }
+        member(userID).map { $0.role != .member } ?? false
     }
 
     /// 能直接切歌；不能的话只能投票。
     public func canSkip(_ userID: String) -> Bool {
         canControl(userID) || playback.entry?.requestedBy == userID
+    }
+
+    public func canRetract(_ entry: QueueEntry, _ userID: String) -> Bool {
+        canControl(userID) || entry.requestedBy == userID
+    }
+
+    public func pendingCount(_ userID: String) -> Int {
+        queue.count { $0.requestedBy == userID }
+    }
+
+    /// 最多能有几首待播；nil 表示不限。
+    public func pendingLimit(_ userID: String) -> Int? {
+        guard let member = member(userID) else { return nil }
+        if member.kind == .agent { return settings.maxPendingAgent }
+        return member.role == .member ? settings.maxPendingHuman : nil
     }
 }
 
@@ -118,6 +196,12 @@ public enum RoomMessage: Sendable, Equatable {
 }
 
 enum JSON {
+    static var encoder: JSONEncoder {
+        let e = JSONEncoder()
+        e.keyEncodingStrategy = .convertToSnakeCase
+        return e
+    }
+
     static var decoder: JSONDecoder {
         let d = JSONDecoder()
         d.keyDecodingStrategy = .convertFromSnakeCase

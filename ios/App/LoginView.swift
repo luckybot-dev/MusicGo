@@ -53,9 +53,7 @@ struct LoginView: View {
         Task {
             defer { checking = false }
             do {
-                let link = try EntryLink(text)
-                _ = try await APIClient(link: link).room()
-                onLogin(link)
+                onLogin(try await EntryLink(text).enter())
             } catch {
                 problem = error.localizedDescription
             }

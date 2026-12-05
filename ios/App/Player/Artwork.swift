@@ -9,19 +9,32 @@ final class Artwork {
     private(set) var colors = Artwork.fallback
 
     static let fallback: [Color] = (0..<9).map {
-        Color(hue: 0.62 + Double($0 % 3) * 0.04, saturation: 0.35, brightness: 0.35 + Double($0 / 3) * 0.08)
+        Color(hue: 0.62 + Double($0 % 3) * 0.04, saturation: 0.45, brightness: 0.23 + Double($0 / 3) * 0.05)
     }
 
     func load(_ url: URL?) async {
         var loaded: UIImage?
-        if let url, let (data, _) = try? await URLSession.shared.data(from: url) {
-            loaded = UIImage(data: data)
-        }
+        if let url { loaded = await Self.fetch(url) }
         guard !Task.isCancelled else { return }
         withAnimation(.smooth(duration: 0.6)) {
             image = loaded
             colors = loaded.flatMap(Self.colors) ?? Self.fallback
         }
+    }
+
+    /// 原图可能有几千像素，先在后台缩小，显示时才不会卡。
+    private static func fetch(_ url: URL) async -> UIImage? {
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(attempt * 2)) }
+            guard !Task.isCancelled else { return nil }
+            guard let (data, _) = try? await URLSession.shared.data(from: url) else { continue }
+            guard let image = UIImage(data: data) else { return nil }
+            let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+            let ratio = min(1, 1000 / max(pixels.width, pixels.height, 1))
+            return await image.byPreparingThumbnail(
+                ofSize: CGSize(width: pixels.width * ratio, height: pixels.height * ratio)) ?? image
+        }
+        return nil
     }
 
     /// 缩到 30×30，再按九宫格取平均色。
@@ -45,13 +58,16 @@ final class Artwork {
                     for channel in 0..<3 { sum[channel] += Double(pixels[offset + channel]) }
                 }
             }
-            let scale = 255 * Double(cell * cell)
-            return Color(red: sum[0] / scale, green: sum[1] / scale, blue: sum[2] / scale)
+            // 更鲜艳一些，再压暗，保证白字看得清。在这里算好，背景就不用每帧套滤镜。
+            let average = sum.map { $0 / (255 * Double(cell * cell)) }
+            let gray = 0.21 * average[0] + 0.72 * average[1] + 0.07 * average[2]
+            let vivid = average.map { min(1, max(0, gray + ($0 - gray) * 1.3)) * 0.65 }
+            return Color(red: vivid[0], green: vivid[1], blue: vivid[2])
         }
     }
 }
 
-/// 封面颜色铺成的背景，缓慢流动。压暗一层，保证白字看得清。
+/// 封面颜色铺成的背景，缓慢流动。
 struct ArtworkBackground: View {
     let colors: [Color]
 
@@ -68,8 +84,6 @@ struct ArtworkBackground: View {
             ],
             colors: colors
         )
-        .saturation(1.3)
-        .overlay(.black.opacity(0.35))
         .onAppear {
             guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 9).repeatForever(autoreverses: true)) { isDrifting = true }
