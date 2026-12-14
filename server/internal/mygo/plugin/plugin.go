@@ -53,6 +53,20 @@ const (
 	memoryLimit = 256 << 20
 )
 
+// A plugin's runtime only lives so long: what its JavaScript keeps in memory
+// goes when it stops, and it starts again for the next call. Caches that never
+// let go of anything, which a plugin may well have, can't grow for as long as
+// the app runs; the memory limit doesn't catch them, as it is reckoned per
+// call. What the plugin stores, and its settings, stay. Variables, so tests
+// can shorten them.
+var (
+	// idleAfter is how long a plugin no call reaches keeps running.
+	idleAfter = 30 * time.Minute
+	// maxAge is how long one that's never idle that long runs: it starts over
+	// between calls once it's this old.
+	maxAge = 6 * time.Hour
+)
+
 // Permissions are what a plugin asks for beyond its own sandbox.
 type Permissions struct {
 	// Network lists the hosts fetch can reach, *.example.com for those below
@@ -366,6 +380,9 @@ func (p *Plugin) Close() {
 	p.mu.Lock()
 	v := p.vm
 	p.vm = nil
+	if v != nil {
+		v.stopIdle()
+	}
 	p.mu.Unlock()
 	if v != nil {
 		v.close()
@@ -381,9 +398,32 @@ type vm struct {
 
 	inFlight int // on the loop: calls not answered yet
 
+	started time.Time
+	// Guarded by the plugin's mu: the calls using it, and what stops it once
+	// none has for idleAfter.
+	calls int
+	idle  *time.Timer
+
 	mu       sync.Mutex // guards what follows
 	programs map[*program]bool
 	closed   bool
+}
+
+// stopIdle cancels the stop the runtime awaits, if any, so the timer lets go
+// of it too. The caller holds the plugin's mu.
+func (v *vm) stopIdle() {
+	if v.idle != nil {
+		v.idle.Stop()
+		v.idle = nil
+	}
+}
+
+// hasPrograms reports whether programs the plugin started still run, which
+// stopping it would end.
+func (v *vm) hasPrograms() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.programs) > 0
 }
 
 func (v *vm) close() {
@@ -417,14 +457,15 @@ var helperScript = func() *moejs.Script {
 	return s
 }()
 
-// running is the plugin's runtime, started if it isn't.
+// running is the plugin's runtime, started if it isn't, for a call, which
+// gives it back through release.
 func (p *Plugin) running() (*vm, error) {
-	if v := p.current(); v != nil {
+	if v := p.enter(); v != nil {
 		return v, nil
 	}
 	p.starting.Lock()
 	defer p.starting.Unlock()
-	if v := p.current(); v != nil {
+	if v := p.enter(); v != nil {
 		return v, nil
 	}
 	// Not under mu: the top level may read its storage or settings.
@@ -434,8 +475,55 @@ func (p *Plugin) running() (*vm, error) {
 	}
 	p.mu.Lock()
 	p.vm = v
+	v.calls++
 	p.mu.Unlock()
 	return v, nil
+}
+
+// enter counts a call into the running runtime, if there's one to use: one
+// past maxAge that no call is using stops here instead, so a new one starts.
+func (p *Plugin) enter() *vm {
+	p.mu.Lock()
+	v := p.vm
+	if v == nil {
+		p.mu.Unlock()
+		return nil
+	}
+	if v.calls == 0 && time.Since(v.started) > maxAge && !v.hasPrograms() {
+		p.vm = nil
+		v.stopIdle()
+		p.mu.Unlock()
+		go v.close()
+		return nil
+	}
+	v.calls++
+	v.stopIdle()
+	p.mu.Unlock()
+	return v
+}
+
+// release ends a call running gave v to; the last one waits for idleAfter.
+func (p *Plugin) release(v *vm) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	v.calls--
+	if v.calls == 0 && p.vm == v {
+		v.idle = time.AfterFunc(idleAfter, func() { p.retire(v) })
+	}
+}
+
+// retire stops v if it's still the plugin's runtime and still idle. One whose
+// programs still run is left to them.
+func (p *Plugin) retire(v *vm) {
+	p.mu.Lock()
+	if p.vm != v || v.calls > 0 || v.hasPrograms() {
+		p.mu.Unlock()
+		return
+	}
+	p.vm = nil
+	v.idle = nil
+	p.mu.Unlock()
+	v.close()
 }
 
 func (p *Plugin) current() *vm {
@@ -465,7 +553,7 @@ func (p *Plugin) start() (*vm, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &vm{rt: rt, loop: loop, api: api, programs: map[*program]bool{}}
+	v := &vm{rt: rt, loop: loop, api: api, programs: map[*program]bool{}, started: time.Now()}
 	if err := p.installHost(v); err != nil {
 		api.Close()
 		return nil, err
@@ -589,6 +677,7 @@ func (p *Plugin) callWithin(timeout time.Duration, method string, params, out an
 	if err != nil {
 		return err
 	}
+	defer p.release(v)
 	var encoded []byte
 	if params != nil {
 		if encoded, err = json.Marshal(params); err != nil {
@@ -638,6 +727,7 @@ func (p *Plugin) drop(v *vm) {
 	if p.vm == v {
 		p.vm = nil
 	}
+	v.stopIdle()
 	p.mu.Unlock()
 	// Terminate waits for the loop, which the plugin may be keeping busy; it
 	// interrupts it first, so this ends, but needn't hold up the caller.
