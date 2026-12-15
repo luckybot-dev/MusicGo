@@ -48,7 +48,14 @@ private class Confirmation(val title: String, val message: String, val action: S
 
 /** 房间信息：投票、邀请、成员。能做什么由服务端的权限决定。 */
 @Composable
-fun RoomInfoScreen(session: RoomSession, onBack: () -> Unit, onSettings: () -> Unit, onHistory: () -> Unit, onLeave: () -> Unit) {
+fun RoomInfoScreen(
+    session: RoomSession,
+    onBack: () -> Unit,
+    onSettings: () -> Unit,
+    onHistory: () -> Unit,
+    onSearchSources: () -> Unit,
+    onLeave: () -> Unit,
+) {
     val room = session.room ?: return
     val clipboard = LocalClipboard.current
     val browser = LocalUriHandler.current
@@ -103,6 +110,7 @@ fun RoomInfoScreen(session: RoomSession, onBack: () -> Unit, onSettings: () -> U
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Item("房间设置", modifier = Modifier.clickable(onClick = onSettings).testTag("open-settings"))
                 Item("最近播放", modifier = Modifier.clickable(onClick = onHistory).testTag("open-history"))
+                Item("外部搜歌来源", modifier = Modifier.clickable(onClick = onSearchSources).testTag("open-search-sources"))
                 Item("源码 · AGPL-3.0", modifier = Modifier.clickable {
                     browser.openUri(room.sourceUrl?.ifEmpty { null } ?: "https://github.com/luckybot-dev/MusicGo")
                 })
@@ -227,19 +235,6 @@ private fun Stepper(
     Item(label, "$value$unit") {
         TextButton({ onChange((value - step).coerceIn(range)) }, enabled = enabled && value > range.first) { Text("减少") }
         TextButton({ onChange((value + step).coerceIn(range)) }, enabled = enabled && value < range.last) { Text("增加") }
-    }
-}
-
-@Composable
-fun HistoryScreen(session: RoomSession, onBack: () -> Unit) {
-    val room = session.room ?: return
-    Page("最近播放", onBack) { padding ->
-        if (room.history.isEmpty()) EmptyMessage("还没有放过歌", modifier = Modifier.padding(padding))
-        LazyColumn(contentPadding = padding) {
-            items(room.history.take(20), key = { it.entryId }) {
-                TrackRow(it.track, room.requester(it.requestedBy, it.onBehalfOf))
-            }
-        }
     }
 }
 

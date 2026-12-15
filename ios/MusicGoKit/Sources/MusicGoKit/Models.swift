@@ -135,6 +135,12 @@ public struct Room: Codable, Sendable, Equatable {
         return "\(name) 点的"
     }
 
+    /// 收藏时记下的点歌人：代人点的记被代的那位。
+    public func requesterName(_ userID: String, onBehalfOf: String?) -> String {
+        if let onBehalfOf, !onBehalfOf.isEmpty { return memberName(onBehalfOf) }
+        return memberName(userID)
+    }
+
     // MARK: 权限，见 docs/api.md 的权限矩阵
 
     public func isOwner(_ userID: String) -> Bool { member(userID)?.role == .owner }

@@ -46,6 +46,7 @@ struct PlayerView: View {
             }
         }
         .noticeAlert(session, isActive: !isFindingAnother)
+        .toast(session)
     }
 
     private func narrow(_ room: Room, _ entry: QueueEntry) -> some View {
@@ -138,6 +139,14 @@ struct PlayerView: View {
                     .lineLimit(1)
                     .foregroundStyle(.white.opacity(0.65))
             }
+            Spacer(minLength: 0)
+            let requester = room.requesterName(entry.requestedBy, onBehalfOf: entry.onBehalfOf)
+            FavoriteButton(session: session, track: entry.track, entryID: entry.id, requester: requester)
+                .labelStyle(.iconOnly)
+                .font(.title3)
+                .frame(width: 40, height: 40)
+            TrackMenu(session: session, track: entry.track, entryID: entry.id, requester: requester, showsFavorite: false)
+                .font(.title3)
         }
     }
 

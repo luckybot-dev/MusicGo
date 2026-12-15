@@ -115,6 +115,37 @@ class ListenTogetherTest {
         find(By.text("周六音乐房"))
         find(id("open-history")).click()
         find(By.text("first 1"))
+
+        // 收藏放过的歌，再把这一场存成歌单，到「我的收藏」里看。
+        find(By.desc("first 1 的更多操作")).click()
+        find(By.text("收藏")).click()
+        find(By.text("已收藏"))
+        find(id("by-session")).click()
+        find(id("pick-session")).click()
+        find(id("session-playlist-name")).text = "周五夜"
+        capture("11-session")
+        find(id("save-session-playlist")).click()
+        find(By.textContains("已存为歌单「周五夜」"))
+        find(id("back")).click()
+        gone(id("by-session"))
+        find(id("open-search-sources")).click()
+        find(By.text("QQ 音乐"))
+        capture("12-search-sources")
+        find(id("back")).click()
+        gone(By.text("QQ 音乐"))
+        find(id("open-search-sources"))
+        find(id("back")).click()
+        find(id("open-library")).click()
+        find(id("favorites")).click()
+        find(By.text("first 1"))
+        capture("13-favorites")
+        find(id("back")).click()
+        find(By.text("周五夜")).click()
+        find(By.text("second 1"))
+        find(By.desc("first 1 的更多操作")).click()
+        find(By.text("在 Spotify 中查找"))
+        capture("14-playlist")
+        device.pressBack()
     }
 
     private fun launch() {

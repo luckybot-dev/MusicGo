@@ -3,11 +3,16 @@ package dev.luckybot.musicgo
 import android.content.Context
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.luckybot.musicgo.api.ApiClient
 import dev.luckybot.musicgo.api.ApiException
 import dev.luckybot.musicgo.api.EntryLink
+import dev.luckybot.musicgo.api.FavoriteContext
+import dev.luckybot.musicgo.api.Playlist
+import dev.luckybot.musicgo.api.Track
+import dev.luckybot.musicgo.api.favoriteKey
 import dev.luckybot.musicgo.api.Playback
 import dev.luckybot.musicgo.api.PlaybackClock
 import dev.luckybot.musicgo.api.QueueEntry
@@ -49,6 +54,24 @@ class RoomSession(val context: Context, link: EntryLink) {
 
     /** 给用户看的一次性提示。 */
     var notice by mutableStateOf<String?>(null)
+
+    /** 去外部平台搜歌的来源，只存在本机。 */
+    val searchSources = SearchPreferences(context)
+
+    /** 已收藏的歌，只含房间里看得到的和打开过的歌单里的，键是 `favoriteKey`。 */
+    var favoriteKeys by mutableStateOf(emptySet<String>())
+        private set
+
+    /** 自己的歌单，第一个是默认收藏。 */
+    var playlists by mutableStateOf(emptyList<Playlist>())
+        private set
+
+    /** 收藏或歌单变了就加一，打开着的歌单页据此重新加载。 */
+    var libraryVersion by mutableIntStateOf(0)
+        private set
+
+    private var favoriteCheck: Job? = null
+    private var checkedTracks = emptyList<String>()
 
     /** 本机已经报告放不了的歌。 */
     var reported by mutableStateOf(emptySet<String>())
@@ -165,6 +188,100 @@ class RoomSession(val context: Context, link: EntryLink) {
         if (!hasVoted) perform { voteSkip(entry.id) }
     }
 
+    // 收藏与歌单
+
+    fun isFavorite(track: Track) = track.favoriteKey in favoriteKeys
+
+    /** 收藏时附带的房间和点歌人。 */
+    fun context(requester: String) = room?.let { FavoriteContext(it.id, it.name, requester) }
+
+    /** 先在本机切换，失败了再改回来。`entryId` 是房间里的条目，服务端会据此记下来处。 */
+    fun toggleFavorite(track: Track, entryId: String?, requester: String) {
+        val key = track.favoriteKey
+        val wasFavorite = key in favoriteKeys
+        favoriteKeys = if (wasFavorite) favoriteKeys - key else favoriteKeys + key
+        val context = context(requester)
+        scope.launch {
+            val done = attempt {
+                when {
+                    wasFavorite -> unfavorite(track)
+                    entryId != null -> try {
+                        favorite(entryId)
+                    } catch (error: ApiException) {
+                        if (error.code != "not_found") throw error
+                        favorite(track, context)
+                    }
+                    else -> favorite(track, context)
+                }
+            }
+            if (done) {
+                show(if (wasFavorite) "已取消收藏" else "已收藏")
+                libraryChanged()
+            } else {
+                favoriteKeys = if (wasFavorite) favoriteKeys + key else favoriteKeys - key
+            }
+        }
+    }
+
+    fun addToPlaylist(playlist: Playlist, track: Track, entryId: String?, requester: String) {
+        val context = context(requester)
+        scope.launch {
+            var added = 0
+            if (!attempt { added = addToPlaylist(playlist.id, track, entryId, context) }) return@launch
+            show(if (added > 0) "已加入「${playlist.name}」" else "「${playlist.name}」里已经有这首了")
+            libraryChanged()
+        }
+    }
+
+    /** `reportsErrors` 为假时，失败了不提示，比如后台顺手刷新。 */
+    suspend fun loadPlaylists(reportsErrors: Boolean = false) {
+        try {
+            playlists = client.playlists()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (reportsErrors) notice = error.userMessage
+        }
+    }
+
+    /** 查歌单里的歌有没有收藏，结果并进 `favoriteKeys`。 */
+    suspend fun checkFavorites(tracks: List<Track>) {
+        val checked = tracks.take(200)
+        val found = runCatching { client.favoriteKeys(checked) }.getOrElse {
+            if (it is CancellationException) throw it
+            return
+        }
+        val keys = checked.map { it.favoriteKey }.toSet()
+        favoriteKeys = favoriteKeys - keys + found
+    }
+
+    /** 收藏或歌单变了：重新查收藏状态和歌单列表，打开着的歌单页也会刷新。 */
+    fun libraryChanged() {
+        libraryVersion++
+        checkedTracks = emptyList()
+        refreshFavorites()
+        scope.launch { loadPlaylists() }
+    }
+
+    /** 操作成功的提示，和出错一样在底部弹出。 */
+    fun show(message: String) {
+        notice = message
+    }
+
+    /** 查正在放的、待播的和最近放过的歌有没有收藏。歌没变就不查。 */
+    private fun refreshFavorites() {
+        val room = room ?: return
+        val tracks = (listOfNotNull(room.playback.entry?.track) + room.queue.map { it.track } + room.history.take(20).map { it.track })
+            .distinctBy { it.favoriteKey }
+        val keys = tracks.map { it.favoriteKey }.sorted()
+        if (keys == checkedTracks) return
+        checkedTracks = keys
+        favoriteCheck?.cancel()
+        favoriteCheck = scope.launch {
+            runCatching { client.favoriteKeys(tracks) }.onSuccess { favoriteKeys = it }
+        }
+    }
+
     // 连接
 
     private suspend fun run() {
@@ -257,8 +374,11 @@ class RoomSession(val context: Context, link: EntryLink) {
     }
 
     private fun apply(room: Room) {
+        val isFirst = this.room == null
         this.room = room
         player.follow(room.playback, clock, canSkip, canControl)
+        refreshFavorites()
+        if (isFirst) scope.launch { loadPlaylists() }
     }
 
     private companion object {

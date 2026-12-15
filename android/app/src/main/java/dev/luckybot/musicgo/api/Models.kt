@@ -148,6 +148,10 @@ data class Room(
         append(" 点的")
     }
 
+    /** 收藏时记下的点歌人：代人点的记被代的那位。 */
+    fun requesterName(userId: String, onBehalfOf: String?) =
+        if (!onBehalfOf.isNullOrEmpty()) memberName(onBehalfOf) else memberName(userId)
+
     // 权限，见 docs/api.md 的权限矩阵
 
     fun isOwner(userId: String) = member(userId)?.role == Role.Owner

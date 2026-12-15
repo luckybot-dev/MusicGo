@@ -9,6 +9,7 @@ struct RoomView: View {
     @State private var isSearching = false
     @State private var isPlayerOpen = false
     @State private var isShowingInfo = false
+    @State private var isShowingLibrary = false
     @Namespace private var transition
 
     private var current: QueueEntry? { session.endedReason == nil ? session.room?.playback.entry : nil }
@@ -37,6 +38,11 @@ struct RoomView: View {
                         .accessibilityIdentifier("open-room-info")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button("我的收藏", systemImage: "heart") { isShowingLibrary = true }
+                        .disabled(session.room == nil || session.endedReason != nil)
+                        .accessibilityIdentifier("open-library")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("点歌", systemImage: "plus") { isSearching = true }
                         .disabled(session.room == nil || session.endedReason != nil)
                         .accessibilityIdentifier("open-search")
@@ -54,11 +60,13 @@ struct RoomView: View {
         }
         .sheet(isPresented: $isSearching) { SearchView(session: session) }
         .sheet(isPresented: $isShowingInfo) { RoomInfoView(session: session, onLeave: onLeave) }
+        .sheet(isPresented: $isShowingLibrary) { LibraryView(session: session) }
         .fullScreenCover(isPresented: $isPlayerOpen) {
             PlayerView(session: session)
                 .navigationTransition(.zoom(sourceID: "player", in: transition))
         }
-        .noticeAlert(session, isActive: !isPlayerOpen && !isShowingInfo && !isSearching)
+        .noticeAlert(session, isActive: !isPlayerOpen && !isShowingInfo && !isSearching && !isShowingLibrary)
+        .toast(session)
         .task { session.start() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { session.wake() }

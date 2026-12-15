@@ -36,7 +36,8 @@ struct RoomInfoView: View {
                     members(room)
                     Section {
                         NavigationLink("房间设置") { RoomSettingsView(session: session, room: room, canEdit: isOwner) }
-                        NavigationLink("最近播放") { HistoryView(room: room) }
+                        NavigationLink("最近播放") { HistoryView(session: session) }
+                        NavigationLink("外部搜歌来源") { SearchSourcesView(preferences: session.searchSources) }
                     }
                 }
                 Section {
@@ -62,6 +63,7 @@ struct RoomInfoView: View {
             }
         }
         .noticeAlert(session)
+        .toast(session)
     }
 
     private var sourceURL: URL {
@@ -252,20 +254,5 @@ private struct RoomSettingsView: View {
             isSaving = false
             if saved { dismiss() }
         }
-    }
-}
-
-private struct HistoryView: View {
-    let room: Room
-
-    var body: some View {
-        List(room.history.prefix(20)) { item in
-            TrackRow(track: item.track, detail: room.requester(item.requestedBy, onBehalfOf: item.onBehalfOf))
-        }
-        .listStyle(.plain)
-        .overlay {
-            if room.history.isEmpty { ContentUnavailableView("还没有放过歌", systemImage: "clock") }
-        }
-        .navigationTitle("最近播放")
     }
 }

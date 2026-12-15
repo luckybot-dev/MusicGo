@@ -248,6 +248,165 @@ public struct APIClient: Sendable {
         try await change("PATCH", "\(roomPath)/settings", Body(name: name, settings: settings))
     }
 
+    // MARK: 收藏与歌单，跟着账号走，不分房间
+
+    /// 收藏房间里放过或待播的一首，服务端会记下房间和点歌人。
+    public func favorite(entryID: String) async throws {
+        try await change("PUT", "/v1/me/favorites", ["room_id": link.roomID, "entry_id": entryID])
+    }
+
+    public func favorite(_ track: Track, context: FavoriteContext?) async throws {
+        try await change("PUT", "/v1/me/favorites", FavoriteBody(track: track, context: context))
+    }
+
+    public func unfavorite(_ track: Track) async throws {
+        let _: Ignored = try await write(
+            "DELETE", "/v1/me/favorites", [String: String](), query: ["source": track.source, "source_id": track.sourceId])
+    }
+
+    /// 哪些已经收藏了，返回 `Track.favoriteKey`。一次最多查 200 首。
+    public func favoriteKeys(of tracks: [Track]) async throws -> Set<String> {
+        struct Ref: Encodable {
+            let source: String
+            let sourceId: String
+        }
+        struct Body: Encodable {
+            let tracks: [Ref]
+        }
+        struct Response: Decodable {
+            let favorited: [String]?
+        }
+        guard !tracks.isEmpty else { return [] }
+        let refs = tracks.prefix(200).map { Ref(source: $0.source, sourceId: $0.sourceId) }
+        let response: Response = try await post("/v1/me/favorites/check", Body(tracks: refs))
+        return Set(response.favorited ?? [])
+    }
+
+    /// 第一个是默认收藏。
+    public func playlists() async throws -> [Playlist] {
+        struct Response: Decodable {
+            let playlists: [Playlist]?
+        }
+        let response: Response = try await get("/v1/me/playlists")
+        return response.playlists ?? []
+    }
+
+    /// `playlistID` 可以写 `favorites`，表示默认收藏。
+    public func playlist(_ playlistID: String, search: String = "", cursor: String? = nil) async throws -> PlaylistPage {
+        var query = ["limit": "100"]
+        if !search.isEmpty { query["q"] = search }
+        if let cursor, !cursor.isEmpty { query["cursor"] = cursor }
+        return try await get("/v1/me/playlists/\(playlistID)", query: query)
+    }
+
+    /// 新建歌单，可以顺便放进这个房间放过的歌。返回新歌单和实际放进去的首数。
+    public func createPlaylist(name: String, description: String = "", fromHistory entryIDs: [String] = []) async throws -> (
+        Playlist, added: Int
+    ) {
+        struct Response: Decodable {
+            let playlist: Playlist
+            let added: Int?
+        }
+        let response: Response = try await post(
+            "/v1/me/playlists",
+            PlaylistBody(
+                name: name, description: description.isEmpty ? nil : description,
+                fromRoomHistory: entryIDs.isEmpty ? nil : .init(roomId: link.roomID, entryIds: entryIDs)))
+        return (response.playlist, response.added ?? 0)
+    }
+
+    public func renamePlaylist(_ playlistID: String, to name: String) async throws {
+        try await change("PATCH", "/v1/me/playlists/\(playlistID)", ["name": name])
+    }
+
+    public func deletePlaylist(_ playlistID: String) async throws {
+        try await change("DELETE", "/v1/me/playlists/\(playlistID)")
+    }
+
+    /// 把一首歌加进自建歌单。返回实际加了几首（已经在里面的不算）。
+    @discardableResult
+    public func addToPlaylist(_ playlistID: String, track: Track, entryID: String?, context: FavoriteContext?) async throws -> Int {
+        struct Body: Encodable {
+            let items: [FavoriteBody]
+        }
+        struct Response: Decodable {
+            let added: Int?
+        }
+        let response: Response = try await post(
+            "/v1/me/playlists/\(playlistID)/items",
+            Body(items: [FavoriteBody(track: track, context: context, entryID: entryID)]))
+        return response.added ?? 0
+    }
+
+    public func removeFromPlaylist(_ playlistID: String, itemID: String) async throws {
+        try await change("DELETE", "/v1/me/playlists/\(playlistID)/items/\(itemID)")
+    }
+
+    public func exportPlaylist(_ playlistID: String, format: ExportFormat) async throws -> ExportedFile {
+        try await text(
+            "/v1/me/playlists/\(playlistID)/export", query: ["format": format.rawValue, "clean": "1"],
+            fallbackName: "musicgo-playlist.\(format.fileExtension)")
+    }
+
+    /// 一次点好几首，最多 50 首；有一首点不了就都不点。
+    public func enqueue(_ tracks: [Track]) async throws {
+        struct Op: Encodable {
+            let op = "add"
+            let source: String
+            let sourceId: String
+        }
+        struct Body: Encodable {
+            let ops: [Op]
+        }
+        try await change(
+            "POST", "\(roomPath)/queue/batch", Body(ops: tracks.prefix(50).map { Op(source: $0.source, sourceId: $0.sourceId) }))
+    }
+
+    // MARK: 听歌场次
+
+    /// 按静默超过一小时分成一场一场，新的在前；每场里按播放先后排。
+    public func listeningSessions() async throws -> [ListeningSession] {
+        struct Response: Decodable {
+            let sessions: [ListeningSession]?
+        }
+        let response: Response = try await get(
+            "\(roomPath)/history/sessions", query: ["gap_minutes": "60", "limit_sessions": "20"])
+        return response.sessions ?? []
+    }
+
+    public func exportHistory(_ entryIDs: [String], format: ExportFormat) async throws -> ExportedFile {
+        try await text(
+            "\(roomPath)/history/export",
+            query: ["format": format.rawValue, "clean": "1", "entry_ids": entryIDs.prefix(500).joined(separator: ",")],
+            fallbackName: "musicgo-session.\(format.fileExtension)")
+    }
+
+    private struct FavoriteBody: Encodable {
+        let track: Track
+        let roomId: String?
+        let roomName: String?
+        let requestedByName: String?
+        let entryId: String?
+
+        init(track: Track, context: FavoriteContext?, entryID: String? = nil) {
+            self.track = track
+            roomId = context?.roomID
+            roomName = context?.roomName
+            requestedByName = context?.requestedByName
+            entryId = entryID
+        }
+    }
+
+    private struct PlaylistBody: Encodable {
+        struct History: Encodable {
+            let roomId: String
+            let entryIds: [String]
+        }
+        let name: String
+        let description: String?
+        let fromRoomHistory: History?
+    }
+
     // MARK: 请求
 
     private var roomPath: String { "/v1/rooms/\(link.roomID)" }
@@ -271,8 +430,24 @@ public struct APIClient: Sendable {
         try await write("POST", path, body)
     }
 
-    private func write<T: Decodable>(_ method: String, _ path: String, _ body: some Encodable) async throws -> T {
-        var request = request(path)
+    /// 导出文件这类不是 JSON 的回应。
+    private func text(_ path: String, query: [String: String], fallbackName: String) async throws -> ExportedFile {
+        let (data, response) = try await session.data(for: request(path, query: query))
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        guard (200..<300).contains(status) else { throw APIError(status: status, body: data) }
+        let disposition = http?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
+        let name = disposition.firstMatch(of: /filename="([^"]+)"/).map { String($0.1) } ?? fallbackName
+        var text = String(decoding: data, as: UTF8.self)
+        // CSV 开头的 BOM 是给 Excel 看的，复制成文字时不要。
+        if text.hasPrefix("\u{FEFF}"), !name.hasSuffix(".csv") { text.removeFirst() }
+        return ExportedFile(filename: name, text: text)
+    }
+
+    private func write<T: Decodable>(
+        _ method: String, _ path: String, _ body: some Encodable, query: [String: String] = [:]
+    ) async throws -> T {
+        var request = request(path, query: query)
         request.httpMethod = method
         request.httpBody = try JSON.encoder.encode(body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

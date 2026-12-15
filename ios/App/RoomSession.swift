@@ -16,7 +16,20 @@ final class RoomSession {
     private(set) var endedReason: String?
     /// 给用户看的一次性提示。
     var notice: String?
+    /// 操作成功后短暂显示的一句话。
+    var toast: String?
+    /// 去外部平台搜歌的来源，只存在本机。
+    let searchSources = SearchPreferences()
+    /// 已收藏的歌，只含房间里看得到的那些，键是 `Track.favoriteKey`。
+    private(set) var favoriteKeys: Set<String> = []
+    /// 自己的歌单，第一个是默认收藏。
+    private(set) var playlists: [Playlist] = []
+    /// 收藏或歌单变了就加一，打开着的歌单页据此重新加载。
+    private(set) var libraryVersion = 0
 
+    @ObservationIgnored private var favoriteCheck: Task<Void, Never>?
+    @ObservationIgnored private var checkedTracks: [String] = []
+    @ObservationIgnored private var toastClear: Task<Void, Never>?
     @ObservationIgnored private var connection: Task<Void, Never>?
     @ObservationIgnored private var coverLoad: Task<Void, Never>?
     @ObservationIgnored private var lastMessage = Date.distantPast
@@ -127,6 +140,110 @@ final class RoomSession {
         await perform { _ = try await self.client.voteSkip(entry.id) }
     }
 
+    // MARK: 收藏与歌单
+
+    func isFavorite(_ track: Track) -> Bool { favoriteKeys.contains(track.favoriteKey) }
+
+    /// 收藏时附带的房间和点歌人。
+    func context(requester: String) -> FavoriteContext? {
+        room.map { FavoriteContext(roomID: $0.id, roomName: $0.name, requestedByName: requester) }
+    }
+
+    /// 先在本机切换，失败了再改回来。`entryID` 是房间里的条目，服务端会据此记下来处。
+    func toggleFavorite(_ track: Track, entryID: String?, requester: String) async {
+        let key = track.favoriteKey
+        let wasFavorite = favoriteKeys.contains(key)
+        if wasFavorite { favoriteKeys.remove(key) } else { favoriteKeys.insert(key) }
+        let context = context(requester: requester)
+        let done = await perform { [client] in
+            if wasFavorite {
+                try await client.unfavorite(track)
+            } else if let entryID {
+                do {
+                    try await client.favorite(entryID: entryID)
+                } catch let error as APIError where error.code == "not_found" {
+                    try await client.favorite(track, context: context)
+                }
+            } else {
+                try await client.favorite(track, context: context)
+            }
+        }
+        if done {
+            show(wasFavorite ? "已取消收藏" : "已收藏")
+            libraryChanged()
+        } else if wasFavorite {
+            favoriteKeys.insert(key)
+        } else {
+            favoriteKeys.remove(key)
+        }
+    }
+
+    func addToPlaylist(_ playlist: Playlist, track: Track, entryID: String?, requester: String) async {
+        let context = context(requester: requester)
+        var added = 0
+        let done = await perform { [client] in
+            added = try await client.addToPlaylist(playlist.id, track: track, entryID: entryID, context: context)
+        }
+        guard done else { return }
+        show(added > 0 ? "已加入「\(playlist.name)」" : "「\(playlist.name)」里已经有这首了")
+        libraryChanged()
+    }
+
+    /// `reportsErrors` 为假时，失败了不提示，比如后台顺手刷新。
+    func loadPlaylists(reportsErrors: Bool = false) async {
+        do {
+            playlists = try await client.playlists()
+        } catch {
+            if reportsErrors { notice = error.localizedDescription }
+        }
+    }
+
+    /// 查歌单里的歌有没有收藏，结果并进 `favoriteKeys`。
+    func checkFavorites(_ tracks: [Track]) async {
+        guard let found = try? await client.favoriteKeys(of: tracks) else { return }
+        for track in tracks.prefix(200) {
+            if found.contains(track.favoriteKey) {
+                favoriteKeys.insert(track.favoriteKey)
+            } else {
+                favoriteKeys.remove(track.favoriteKey)
+            }
+        }
+    }
+
+    /// 收藏或歌单变了：重新查收藏状态和歌单列表，打开着的歌单页也会刷新。
+    func libraryChanged() {
+        libraryVersion += 1
+        checkedTracks = []
+        refreshFavorites()
+        Task { await loadPlaylists() }
+    }
+
+    /// 查正在放的、待播的和最近放过的歌有没有收藏。歌没变就不查。
+    private func refreshFavorites() {
+        guard let room else { return }
+        var tracks = [room.playback.entry?.track].compactMap { $0 } + room.queue.map(\.track)
+        tracks += room.history.prefix(20).map(\.track)
+        var seen = Set<String>()
+        tracks = tracks.filter { seen.insert($0.favoriteKey).inserted }
+        let keys = tracks.map(\.favoriteKey).sorted()
+        guard keys != checkedTracks else { return }
+        checkedTracks = keys
+        favoriteCheck?.cancel()
+        favoriteCheck = Task { [client] in
+            guard let found = try? await client.favoriteKeys(of: tracks), !Task.isCancelled else { return }
+            favoriteKeys = found
+        }
+    }
+
+    func show(_ message: String) {
+        toast = message
+        toastClear?.cancel()
+        toastClear = Task {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { toast = nil }
+        }
+    }
+
     @discardableResult
     func perform(_ action: () async throws -> Void) async -> Bool {
         do {
@@ -220,8 +337,11 @@ final class RoomSession {
     private func apply(_ room: Room) {
         guard !Task.isCancelled else { return }
         let oldCover = self.room?.playback.entry?.track.cover
+        let isFirst = self.room == nil
         self.room = room
         player.follow(room.playback, clock: clock, canSkip: canSkip, canControl: canControl)
+        refreshFavorites()
+        if isFirst { Task { await loadPlaylists() } }
         let cover = room.playback.entry?.track.cover
         guard cover != oldCover else { return }
         coverLoad?.cancel()

@@ -10,6 +10,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -187,6 +188,127 @@ class ApiClient(val link: EntryLink) {
         change("PATCH", "$roomPath/settings", JsonObject(fields + ("name" to JsonPrimitive(name))))
     }
 
+    // 收藏与歌单，跟着账号走，不分房间
+
+    /** 收藏房间里放过或待播的一首，服务端会记下房间和点歌人。 */
+    suspend fun favorite(entryId: String) =
+        change("PUT", "/v1/me/favorites", json("room_id" to link.roomId, "entry_id" to entryId))
+
+    suspend fun favorite(track: Track, context: FavoriteContext?) =
+        change("PUT", "/v1/me/favorites", itemBody(track, context, entryId = null))
+
+    suspend fun unfavorite(track: Track) =
+        change("DELETE", "/v1/me/favorites", query = mapOf("source" to track.source, "source_id" to track.sourceId))
+
+    /** 哪些已经收藏了，返回 `favoriteKey`。一次最多查 200 首。 */
+    suspend fun favoriteKeys(tracks: List<Track>): Set<String> {
+        @Serializable
+        data class Response(val favorited: List<String> = emptyList())
+        if (tracks.isEmpty()) return emptySet()
+        val refs = JsonArray(tracks.take(200).map { json("source" to it.source, "source_id" to it.sourceId) })
+        return write<Response>("POST", "/v1/me/favorites/check", JsonObject(mapOf("tracks" to refs))).favorited.toSet()
+    }
+
+    /** 第一个是默认收藏。 */
+    suspend fun playlists(): List<Playlist> {
+        @Serializable
+        data class Response(val playlists: List<Playlist> = emptyList())
+        return get<Response>("/v1/me/playlists").playlists
+    }
+
+    /** `playlistId` 可以写 `favorites`，表示默认收藏。 */
+    suspend fun playlist(playlistId: String, search: String = "", cursor: String = ""): PlaylistPage = get(
+        "/v1/me/playlists/$playlistId",
+        buildMap {
+            put("limit", "100")
+            if (search.isNotEmpty()) put("q", search)
+            if (cursor.isNotEmpty()) put("cursor", cursor)
+        },
+    )
+
+    /** 新建歌单，可以顺便放进这个房间放过的歌。返回新歌单和实际放进去的首数。 */
+    suspend fun createPlaylist(name: String, fromHistory: List<String> = emptyList()): Pair<Playlist, Int> {
+        @Serializable
+        data class Response(val playlist: Playlist, val added: Int = 0)
+        val body = buildJsonObject {
+            put("name", name)
+            if (fromHistory.isNotEmpty()) {
+                put("from_room_history", buildJsonObject {
+                    put("room_id", link.roomId)
+                    put("entry_ids", JsonArray(fromHistory.map(::JsonPrimitive)))
+                })
+            }
+        }
+        val response: Response = write("POST", "/v1/me/playlists", body)
+        return response.playlist to response.added
+    }
+
+    suspend fun renamePlaylist(playlistId: String, name: String) =
+        change("PATCH", "/v1/me/playlists/$playlistId", json("name" to name))
+
+    suspend fun deletePlaylist(playlistId: String) = change("DELETE", "/v1/me/playlists/$playlistId")
+
+    /** 把一首歌加进自建歌单。返回实际加了几首（已经在里面的不算）。 */
+    suspend fun addToPlaylist(playlistId: String, track: Track, entryId: String?, context: FavoriteContext?): Int {
+        @Serializable
+        data class Response(val added: Int = 0)
+        val body = JsonObject(mapOf("items" to JsonArray(listOf(itemBody(track, context, entryId)))))
+        return write<Response>("POST", "/v1/me/playlists/$playlistId/items", body).added
+    }
+
+    suspend fun removeFromPlaylist(playlistId: String, itemId: String) =
+        change("DELETE", "/v1/me/playlists/$playlistId/items/$itemId")
+
+    suspend fun exportPlaylist(playlistId: String, format: ExportFormat) = text(
+        "/v1/me/playlists/$playlistId/export", mapOf("format" to format.value, "clean" to "1"),
+        "musicgo-playlist.${format.value}",
+    )
+
+    /** 一次点好几首，最多 50 首；有一首点不了就都不点。 */
+    suspend fun enqueue(tracks: List<Track>) {
+        val ops = tracks.take(50).map { json("op" to "add", "source" to it.source, "source_id" to it.sourceId) }
+        change("POST", "$roomPath/queue/batch", JsonObject(mapOf("ops" to JsonArray(ops))))
+    }
+
+    // 听歌场次
+
+    /** 按静默超过一小时分成一场一场，新的在前；每场里按播放先后排。 */
+    suspend fun listeningSessions(): List<ListeningSession> {
+        @Serializable
+        data class Response(val sessions: List<ListeningSession>? = null)
+        return get<Response>("$roomPath/history/sessions", mapOf("gap_minutes" to "60", "limit_sessions" to "20"))
+            .sessions.orEmpty()
+    }
+
+    suspend fun exportHistory(entryIds: List<String>, format: ExportFormat) = text(
+        "$roomPath/history/export",
+        mapOf("format" to format.value, "clean" to "1", "entry_ids" to entryIds.take(500).joinToString(",")),
+        "musicgo-session.${format.value}",
+    )
+
+    private fun itemBody(track: Track, context: FavoriteContext?, entryId: String?) = buildJsonObject {
+        put("track", ApiJson.encodeToJsonElement(Track.serializer(), track))
+        context?.let {
+            put("room_id", it.roomId)
+            put("room_name", it.roomName)
+            put("requested_by_name", it.requestedByName)
+        }
+        entryId?.let { put("entry_id", it) }
+    }
+
+    /** 导出文件这类不是 JSON 的回应。 */
+    private suspend fun text(path: String, query: Map<String, String>, fallbackName: String): ExportedFile =
+        withContext(Dispatchers.IO) {
+            http.newCall(request(path, query).build()).executeAsync().use { response ->
+                val body = response.body.string()
+                if (!response.isSuccessful) throw ApiException(response.code, body)
+                val name = Regex("filename=\"([^\"]+)\"").find(response.header("Content-Disposition").orEmpty())
+                    ?.groupValues?.get(1) ?: fallbackName
+                // CSV 开头的 BOM 是给 Excel 看的，复制成文字时不要。
+                ExportedFile(name, if (name.endsWith(".csv")) body else body.removePrefix("\uFEFF"))
+            }
+        }
+
     // 请求
 
     private fun json(vararg fields: Pair<String, String>) =
@@ -196,15 +318,17 @@ class ApiClient(val link: EntryLink) {
         change("POST", "$roomPath/playback/$action", json("entry_id" to entryId))
 
     /** 只关心成不成功的写请求。 */
-    private suspend fun change(method: String, path: String, body: JsonObject = json()) {
-        write<JsonObject>(method, path, body)
+    private suspend fun change(method: String, path: String, body: JsonObject = json(), query: Map<String, String> = emptyMap()) {
+        write<JsonObject>(method, path, body, query)
     }
 
     private suspend inline fun <reified T> get(path: String, query: Map<String, String> = emptyMap()): T =
         send(request(path, query).build(), serializer<T>())
 
-    private suspend inline fun <reified T> write(method: String, path: String, body: JsonObject): T = send(
-        request(path)
+    private suspend inline fun <reified T> write(
+        method: String, path: String, body: JsonObject, query: Map<String, String> = emptyMap(),
+    ): T = send(
+        request(path, query)
             .method(method, body.toString().toRequestBody("application/json".toMediaType()))
             .header("Idempotency-Key", UUID.randomUUID().toString())
             .build(),

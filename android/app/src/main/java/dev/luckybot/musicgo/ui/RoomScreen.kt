@@ -58,7 +58,8 @@ import dev.luckybot.musicgo.player.RoomPlayer
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
-private enum class Screen { Room, Player, Search, Info, Settings, History }
+// 顺序决定动画方向：后面的页面从下面滑上来。
+private enum class Screen { Room, Player, Search, Library, Playlist, Info, Settings, History, SearchSources }
 
 /** 进入房间后的所有页面。 */
 @Composable
@@ -66,6 +67,8 @@ fun RoomNavigation(session: RoomSession, onLeave: () -> Unit) {
     var stack by rememberSaveable { mutableStateOf(listOf(Screen.Room)) }
     val screens = rememberSaveableStateHolder()
     val snackbar = remember { SnackbarHostState() }
+    /** 正在看的歌单。 */
+    var playlistId by rememberSaveable { mutableStateOf("favorites") }
     fun open(screen: Screen) {
         if (stack.last() != screen) stack = stack + screen
     }
@@ -97,16 +100,27 @@ fun RoomNavigation(session: RoomSession, onLeave: () -> Unit) {
             },
             label = "页面",
         ) { screen ->
-            screens.SaveableStateProvider(screen.name) {
+            // 每个歌单的搜索框各记各的。
+            screens.SaveableStateProvider(if (screen == Screen.Playlist) "${screen.name}/$playlistId" else screen.name) {
                 when (screen) {
-                    Screen.Room -> RoomScreen(session, onLeave, { open(Screen.Player) }, { open(Screen.Search) }, { open(Screen.Info) })
+                    Screen.Room -> RoomScreen(
+                        session, onLeave, { open(Screen.Player) }, { open(Screen.Search) }, { open(Screen.Library) }, { open(Screen.Info) },
+                    )
                     Screen.Player -> PlayerScreen(session, ::back, onFindAnother = { open(Screen.Search) })
                     Screen.Search -> {
                         // 从播放页过来是要给当前这首换个版本。
                         val seed = remember { session.room?.playback?.entry?.track?.takeIf { Screen.Player in stack } }
                         SearchScreen(session, seed, ::back)
                     }
-                    Screen.Info -> RoomInfoScreen(session, ::back, { open(Screen.Settings) }, { open(Screen.History) }, onLeave)
+                    Screen.Library -> LibraryScreen(session, ::back) {
+                        playlistId = it
+                        open(Screen.Playlist)
+                    }
+                    Screen.Playlist -> PlaylistScreen(session, playlistId, ::back)
+                    Screen.Info -> RoomInfoScreen(
+                        session, ::back, { open(Screen.Settings) }, { open(Screen.History) }, { open(Screen.SearchSources) }, onLeave,
+                    )
+                    Screen.SearchSources -> SearchSourcesScreen(session.searchSources, ::back)
                     Screen.Settings -> RoomSettingsScreen(session, ::back)
                     Screen.History -> HistoryScreen(session, ::back)
                 }
@@ -122,6 +136,7 @@ private fun RoomScreen(
     onLeave: () -> Unit,
     onOpenPlayer: () -> Unit,
     onSearch: () -> Unit,
+    onLibrary: () -> Unit,
     onInfo: () -> Unit,
 ) {
     val room = session.room
@@ -133,6 +148,7 @@ private fun RoomScreen(
                 title = { Text(room?.name ?: "MusicGo", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 actions = {
                     if (room != null && ended == null) {
+                        IconButton(R.drawable.ic_favorite_border, "我的收藏", Modifier.testTag("open-library"), onClick = onLibrary)
                         IconButton(R.drawable.ic_add, "点歌", Modifier.testTag("open-search"), onClick = onSearch)
                         IconButton(R.drawable.ic_group, "房间", Modifier.testTag("open-room-info"), onClick = onInfo)
                     }
@@ -169,7 +185,7 @@ private fun RoomScreen(
     }
 }
 
-/** 待播队列。能撤回的显示撤回按钮；房主和管理员拖右边的把手调整顺序。 */
+/** 待播队列。⋮ 里收藏或去外部平台找；能撤回的显示撤回按钮；房主和管理员拖右边的把手调整顺序。 */
 @Composable
 fun QueueList(
     session: RoomSession,
@@ -201,6 +217,7 @@ fun QueueList(
                 TrackRow(
                     entry.track, room.requester(entry.requestedBy, entry.onBehalfOf), Modifier.testTag("queue-entry"),
                 ) {
+                    TrackMenu(session, entry.track, entry.id, room.requesterName(entry.requestedBy, entry.onBehalfOf))
                     if (session.canRetract(entry)) {
                         IconButton(R.drawable.ic_close, "撤回 ${entry.track.title}", size = 20.dp) { session.retract(entry) }
                     }

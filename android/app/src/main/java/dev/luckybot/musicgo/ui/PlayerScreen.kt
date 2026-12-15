@@ -176,8 +176,8 @@ private fun Side(session: RoomSession, room: Room, entry: QueueEntry, panel: Pan
 private fun ColumnScope.Controls(
     session: RoomSession, room: Room, entry: QueueEntry, panel: Panel, showsCover: Boolean, onPanel: (Panel) -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        if (showsCover) Cover(entry.track.cover, Modifier.size(52.dp))
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+        if (showsCover) Cover(entry.track.cover, Modifier.padding(end = 8.dp).size(52.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 entry.track.title, Modifier.basicMarquee().testTag("now-playing-title"), maxLines = 1,
@@ -188,6 +188,9 @@ private fun ColumnScope.Controls(
                 color = FadedWhite, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
+        val requester = room.requesterName(entry.requestedBy, entry.onBehalfOf)
+        FavoriteButton(session, entry.track, entry.id, requester)
+        TrackMenu(session, entry.track, entry.id, requester, showsFavorite = false)
     }
     Progress(session, room.playback)
     Row(Modifier.fillMaxWidth().height(80.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {

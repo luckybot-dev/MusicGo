@@ -1,14 +1,24 @@
 import MusicGoKit
 import SwiftUI
 
-/// 待播队列的各行，放在 List 里用。左滑撤回；房主和管理员可以长按拖动，调整顺序。
+/// 待播队列的各行，放在 List 里用。右滑收藏，左滑撤回；房主和管理员可以长按拖动，调整顺序。
 struct QueueRows: View {
     let session: RoomSession
     let room: Room
 
     var body: some View {
         ForEach(room.queue) { entry in
-            TrackRow(track: entry.track, detail: room.requester(entry.requestedBy, onBehalfOf: entry.onBehalfOf))
+            let requester = room.requesterName(entry.requestedBy, onBehalfOf: entry.onBehalfOf)
+            TrackRow(track: entry.track, detail: room.requester(entry.requestedBy, onBehalfOf: entry.onBehalfOf)) {
+                TrackMenu(session: session, track: entry.track, entryID: entry.id, requester: requester)
+            }
+                .swipeActions(edge: .leading) {
+                    let isFavorite = session.isFavorite(entry.track)
+                    Button(isFavorite ? "取消收藏" : "收藏", systemImage: isFavorite ? "heart.slash" : "heart") {
+                        Task { await session.toggleFavorite(entry.track, entryID: entry.id, requester: requester) }
+                    }
+                    .tint(.pink)
+                }
                 .swipeActions {
                     if session.canRetract(entry) {
                         Button("撤回", systemImage: "trash", role: .destructive) {
@@ -30,9 +40,11 @@ struct QueueRows: View {
     }
 }
 
-struct TrackRow: View {
+struct TrackRow<Accessory: View>: View {
     let track: Track
     let detail: String
+    /// 行尾的按钮，比如更多操作。
+    @ViewBuilder var accessory: () -> Accessory
 
     var body: some View {
         HStack(spacing: 12) {
@@ -48,7 +60,14 @@ struct TrackRow: View {
             Text(formatTime(track.durationSec))
                 .font(.footnote.monospacedDigit())
                 .foregroundStyle(.secondary)
+            accessory()
         }
+    }
+}
+
+extension TrackRow where Accessory == EmptyView {
+    init(track: Track, detail: String) {
+        self.init(track: track, detail: detail) { EmptyView() }
     }
 }
 
