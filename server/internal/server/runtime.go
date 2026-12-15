@@ -112,6 +112,9 @@ func New(cfg Config, st *store.Store, clock domain.Clock, reg *source.Registry, 
 				logger.Warn("persist startup room name align", "room", r.ID, "err", err)
 			}
 		}
+		if err := st.BackfillRoomHistory(ctx, r); err != nil {
+			logger.Warn("backfill room play history", "room", r.ID, "err", err)
+		}
 		rm := rt.spawn(r)
 		rm.schedule()
 	}
@@ -360,6 +363,7 @@ func (rm *room) commit(events []domain.Event) error {
 	}
 	rm.notifyWatchers()
 	if rm.state.Revision%int64(rm.rt.cfg.PruneEvery) == 0 {
+		roomID := rm.id
 		// 清理用独立 ctx：不能复用上面 defer cancel 的 ctx
 		go func() {
 			pctx, pcancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -376,6 +380,9 @@ func (rm *room) commit(events []domain.Event) error {
 			}
 			if err := rm.rt.store.DeleteStaleIdempotencyClaims(pctx, 5*time.Minute); err != nil {
 				rm.rt.logger.Error("clean stale idempotency claims", "err", err)
+			}
+			if err := rm.rt.store.PruneRoomPlayHistory(pctx, roomID, store.MaxRoomPlayHistory); err != nil {
+				rm.rt.logger.Error("prune room play history", "room", roomID, "err", err)
 			}
 		}()
 	}

@@ -165,6 +165,32 @@ func CleanTitle(raw string) string {
 	return s
 }
 
+var artistChannelSuffixRe = regexp.MustCompile(`(?i)(?:\s*-\s*topic|\s+official\s+channel|\s+official|\s*vevo)$`)
+
+// BuildCleanQuery produces a cleaned search query combining artist and title
+// for looking up a track on external music platforms (Spotify, Apple Music, etc.).
+func BuildCleanQuery(title, artist string) string {
+	ct := CleanTitle(title)
+	ca := strings.TrimSpace(replaceNbsp(replaceZeroWidth(artist)))
+	for range 2 {
+		trimmed := strings.TrimSpace(artistChannelSuffixRe.ReplaceAllString(ca, ""))
+		if trimmed == "" || trimmed == ca {
+			break
+		}
+		ca = trimmed
+	}
+	if ca == "" {
+		return ct
+	}
+	if strings.Contains(ct, " - ") || strings.Contains(strings.ToLower(ct), strings.ToLower(ca)) {
+		return ct
+	}
+	if ct == "" {
+		return ca
+	}
+	return ca + " " + ct
+}
+
 // The zero-width, non-breaking space and quote helpers are from
 // metadata-filter too.
 func replaceZeroWidth(s string) string {

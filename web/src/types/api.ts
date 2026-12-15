@@ -130,6 +130,8 @@ export interface HistoryItem {
   track: Track
   requested_by: string
   on_behalf_of: string | null
+  set_id?: string
+  clean_query?: string
   started_at: string
   ended_at: string | null
 }
@@ -197,6 +199,89 @@ export interface ServerLyricsResponse {
   status: ServerLyricsStatus
   source: string
   lines: ServerLyricLine[]
+}
+
+export type PlaylistKind = 'favorites' | 'custom'
+
+export type ExportFormat = 'csv' | 'txt' | 'json'
+
+export type BuiltinSearchSourceId =
+  | 'spotify'
+  | 'apple_music'
+  | 'youtube_music'
+  | 'netease'
+  | 'qqmusic'
+
+export type ExternalMusicPlatform = BuiltinSearchSourceId | 'original'
+
+export interface ExternalSearchSource {
+  id: string
+  name: string
+  urlTemplate: string
+  builtin?: boolean
+  icon?: BuiltinSearchSourceId | 'custom'
+}
+
+export interface PlaylistSummary {
+  id: string
+  name: string
+  kind: PlaylistKind
+  description: string
+  item_count: number
+  cover_urls: string[]
+  created_at: string
+  updated_at: string
+}
+
+export interface PlaylistItem {
+  id: string
+  source: string
+  source_id: string
+  title: string
+  artist: string
+  duration_sec: number | null
+  cover_url: string
+  url: string
+  clean_query: string
+  room_id: string
+  room_name: string
+  requested_by_name: string
+  added_at: string
+}
+
+export interface PlaylistDetailResponse {
+  playlist: PlaylistSummary
+  items: PlaylistItem[]
+  next_cursor: string
+}
+
+export interface RoomPlayHistoryItem {
+  entry_id: string
+  set_id?: string
+  track: Track
+  clean_query: string
+  requested_by: string
+  requested_by_name: string
+  on_behalf_of?: string
+  end_reason?: string
+  ongoing?: boolean
+  started_at: string
+  ended_at: string
+}
+
+export interface HistorySession {
+  session_key: string
+  started_at: string
+  ended_at: string
+  ongoing: boolean
+  track_count: number
+  dj_sets: string[]
+  items: RoomPlayHistoryItem[]
+}
+
+export interface HistorySessionsResponse {
+  gap_minutes: number
+  sessions: HistorySession[]
 }
 
 export interface VoteSkipResponse {

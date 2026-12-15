@@ -17,6 +17,7 @@ func (r *Room) endCurrent(now time.Time) {
 		Track:       r.Current.Track,
 		RequestedBy: r.Current.RequestedBy,
 		OnBehalfOf:  r.Current.OnBehalfOf,
+		SetID:       r.Current.SetID,
 		StartedAt:   r.StartedAt,
 		EndedAt:     now,
 	}

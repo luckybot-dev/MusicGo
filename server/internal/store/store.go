@@ -260,6 +260,12 @@ func (s *Store) SaveRoom(ctx context.Context, r *domain.Room, events []domain.Ev
 			return err
 		}
 	}
+	if endReason, ended := endedTrackEventReason(events); ended && len(r.History) > 0 {
+		item := r.History[0]
+		if err := insertPlayHistoryTx(ctx, tx, r.ID, item, resolveHistoryRequesterName(r, item.RequestedBy), endReason); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 

@@ -33,7 +33,7 @@ func statusFor(code string) int {
 		return http.StatusBadRequest
 	case "stale_entry", "stale_queue", "duplicate_track", "idempotency_in_progress":
 		return http.StatusConflict
-	case "queue_limit_exceeded", "unsupported_url", "not_embeddable", "content_blocked", "batch_rejected":
+	case "queue_limit_exceeded", "playlist_limit_exceeded", "unsupported_url", "not_embeddable", "content_blocked", "batch_rejected":
 		return http.StatusUnprocessableEntity
 	case "rate_limited":
 		return http.StatusTooManyRequests
@@ -151,6 +151,22 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /v1/me/identities", a.auth(a.handleAddIdentity))
 	mux.HandleFunc("DELETE /v1/me/identities/{provider}/{external_id}", a.auth(a.handleRemoveIdentity))
 
+	mux.HandleFunc("GET /v1/me/favorites", a.auth(a.handleListFavorites))
+	mux.HandleFunc("PUT /v1/me/favorites", a.auth(a.handleAddFavorite))
+	mux.HandleFunc("DELETE /v1/me/favorites", a.auth(a.handleRemoveFavorite))
+	mux.HandleFunc("DELETE /v1/me/favorites/{source}/{source_id}", a.auth(a.handleRemoveFavorite))
+	mux.HandleFunc("POST /v1/me/favorites/check", a.auth(a.handleCheckFavorites))
+	mux.HandleFunc("GET /v1/me/favorites/export", a.auth(a.handleExportFavorites))
+
+	mux.HandleFunc("GET /v1/me/playlists", a.auth(a.handleListPlaylists))
+	mux.HandleFunc("POST /v1/me/playlists", a.auth(a.handleCreatePlaylist))
+	mux.HandleFunc("GET /v1/me/playlists/{playlist_id}", a.auth(a.handleGetPlaylist))
+	mux.HandleFunc("PATCH /v1/me/playlists/{playlist_id}", a.auth(a.handleUpdatePlaylist))
+	mux.HandleFunc("DELETE /v1/me/playlists/{playlist_id}", a.auth(a.handleDeletePlaylist))
+	mux.HandleFunc("POST /v1/me/playlists/{playlist_id}/items", a.auth(a.handleAddPlaylistItems))
+	mux.HandleFunc("DELETE /v1/me/playlists/{playlist_id}/items/{item_id}", a.auth(a.handleRemovePlaylistItem))
+	mux.HandleFunc("GET /v1/me/playlists/{playlist_id}/export", a.auth(a.handleExportPlaylist))
+
 	mux.HandleFunc("POST /v1/rooms", a.auth(a.handleCreateRoom))
 	mux.HandleFunc("GET /v1/rooms", a.auth(a.handleListRooms))
 	mux.HandleFunc("GET /v1/rooms/{room_id}", a.auth(a.handleRoomSnapshot))
@@ -172,6 +188,8 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("DELETE /v1/rooms/{room_id}/queue/{entry_id}", a.auth(a.handleRetract))
 	mux.HandleFunc("POST /v1/rooms/{room_id}/queue/{entry_id}/move", a.auth(a.handleMove))
 	mux.HandleFunc("GET /v1/rooms/{room_id}/history", a.auth(a.handleHistory))
+	mux.HandleFunc("GET /v1/rooms/{room_id}/history/sessions", a.auth(a.handleHistorySessions))
+	mux.HandleFunc("GET /v1/rooms/{room_id}/history/export", a.auth(a.handleHistoryExport))
 	mux.HandleFunc("POST /v1/rooms/{room_id}/djs", a.auth(a.handleGrantDJ))
 	mux.HandleFunc("DELETE /v1/rooms/{room_id}/djs/{user_id}", a.auth(a.handleEndDJ))
 

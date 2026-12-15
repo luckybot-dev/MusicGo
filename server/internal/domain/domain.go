@@ -158,6 +158,7 @@ type HistoryItem struct {
 	Track       Track     `json:"track"`
 	RequestedBy string    `json:"requested_by"`
 	OnBehalfOf  string    `json:"on_behalf_of,omitempty"` // 仅展示，不带来任何权限
+	SetID       string    `json:"set_id,omitempty"`
 	StartedAt   time.Time `json:"started_at"`
 	EndedAt     time.Time `json:"ended_at"`
 }

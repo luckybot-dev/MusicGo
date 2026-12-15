@@ -11,16 +11,17 @@ import (
 
 // Control card callback actions.
 const (
-	ControlActionPlayForm     = "play_form"
-	ControlActionEnqueueTrack = "enqueue_track"
-	ControlActionCloseSearch  = "close_search" // 只剩旧卡片上还有
-	ControlActionSkip         = "skip"
-	ControlActionVoteSkip     = "vote_skip"
-	ControlActionPause        = "pause"
-	ControlActionResume       = "resume"
-	ControlActionRetractMine  = "retract_mine"
-	ControlActionRefresh      = "refresh"
-	ControlActionOpenScreen   = "open_screen"
+	ControlActionPlayForm        = "play_form"
+	ControlActionEnqueueTrack    = "enqueue_track"
+	ControlActionCloseSearch     = "close_search" // 只剩旧卡片上还有
+	ControlActionSkip            = "skip"
+	ControlActionVoteSkip        = "vote_skip"
+	ControlActionPause           = "pause"
+	ControlActionResume          = "resume"
+	ControlActionRetractMine     = "retract_mine"
+	ControlActionRefresh         = "refresh"
+	ControlActionOpenScreen      = "open_screen"
+	ControlActionFavoriteCurrent = "favorite_current"
 )
 
 // ControlOperator is the resolved identity behind a card action.
@@ -89,9 +90,12 @@ func BuildControlCard(d ControlCardData) map[string]any {
 
 	elements = append(elements, map[string]any{"tag": "hr"})
 	if hasPlayback {
-		elements = append(elements, controlUpperButtons(status, snap, controlEntryID(snap)))
+		elements = append(elements,
+			controlUpperButtons(status, snap, controlEntryID(snap)),
+			controlPlaybackSecondaryButtons(snap, controlEntryID(snap)),
+		)
 	}
-	elements = append(elements, controlLowerButtons(hasPlayback, snap))
+	elements = append(elements, controlLowerButtons(snap))
 	elements = append(elements, map[string]any{
 		"tag":       "markdown",
 		"text_size": "notation",
@@ -318,26 +322,28 @@ func controlUpperButtons(status string, snap server.Snapshot, entryID string) ma
 	return controlButtonRow("trisect", buttons)
 }
 
-func controlLowerButtons(hasPlayback bool, snap server.Snapshot) map[string]any {
-	buttons := []map[string]any{}
-	if hasPlayback {
-		buttons = append(buttons, controlButton("btn_retract_mine", "撤回我点的", "default", map[string]any{
+func controlPlaybackSecondaryButtons(snap server.Snapshot, entryID string) map[string]any {
+	buttons := []map[string]any{
+		controlButton("btn_favorite_current", "♡ 收藏这首", "default", map[string]any{
+			"action": ControlActionFavoriteCurrent, "room_id": snap.ID, "entry_id": entryID,
+		}),
+		controlButton("btn_retract_mine", "撤回我点的", "default", map[string]any{
 			"action": ControlActionRetractMine, "room_id": snap.ID,
-		}))
+		}),
 	}
-	buttons = append(buttons,
+	return controlButtonRow("bisect", buttons)
+}
+
+func controlLowerButtons(snap server.Snapshot) map[string]any {
+	buttons := []map[string]any{
 		controlButton("btn_refresh", "刷新", "default", map[string]any{
 			"action": ControlActionRefresh, "room_id": snap.ID,
 		}),
 		controlButton("btn_open_screen", "打开大屏", "primary", map[string]any{
 			"action": ControlActionOpenScreen, "room_id": snap.ID,
 		}),
-	)
-	flexMode := "bisect"
-	if hasPlayback {
-		flexMode = "trisect"
 	}
-	return controlButtonRow(flexMode, buttons)
+	return controlButtonRow("bisect", buttons)
 }
 
 func controlButtonRow(flexMode string, buttons []map[string]any) map[string]any {

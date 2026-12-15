@@ -1,8 +1,10 @@
-import { ArrowDown, ArrowUp, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Heart, Trash2 } from 'lucide-react'
+import { trackFavKey } from '../lib/externalLinks'
 import { formatTime } from '../lib/playbackSync'
 import { canReorderQueue, canRetractEntry, type ActorContext } from '../lib/permissions'
 import { formatEntryRequester } from '../lib/roomState'
-import type { QueueEntry, RoomMember } from '../types/api'
+import type { ExternalSearchSource, QueueEntry, RoomMember } from '../types/api'
+import { ExternalMusicMenu } from './ExternalMusicMenu'
 
 interface QueuePaneProps {
   entries: QueueEntry[]
@@ -11,6 +13,12 @@ interface QueuePaneProps {
   playingEntryId: string | null
   busyEntryId: string | null
   actionError: string | null
+  favoritedKeys: Set<string>
+  searchSources: ExternalSearchSource[]
+  preferredSourceId: string
+  onChangePreferredSource: (sourceId: string) => void
+  onManageSources?: () => void
+  onToggleFavorite: (entry: QueueEntry) => void
   onMove: (entryId: string, newPosition: number) => void
   onRetract: (entryId: string) => void
 }
@@ -22,6 +30,12 @@ export function QueuePane({
   playingEntryId,
   busyEntryId,
   actionError,
+  favoritedKeys,
+  searchSources,
+  preferredSourceId,
+  onChangePreferredSource,
+  onManageSources,
+  onToggleFavorite,
   onMove,
   onRetract,
 }: QueuePaneProps) {
@@ -75,46 +89,76 @@ export function QueuePane({
                   <span className="tnum row-sub queue-duration">
                     {formatTime(entry.track.duration_sec)}
                   </span>
-                  {(reorderPerm.allowed || retractPerm.allowed) && (
-                    <div className="row-actions queue-row-actions">
-                      {reorderPerm.allowed && (
-                        <>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            disabled={busy || idx === 0}
-                            title="上移"
-                            aria-label={`上移 ${entry.track.title}`}
-                            onClick={() => onMove(entry.id, idx - 1)}
-                          >
-                            <ArrowUp size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            disabled={busy || idx === entries.length - 1}
-                            title="下移"
-                            aria-label={`下移 ${entry.track.title}`}
-                            onClick={() => onMove(entry.id, idx + 1)}
-                          >
-                            <ArrowDown size={15} />
-                          </button>
-                        </>
-                      )}
-                      {retractPerm.allowed && (
+                  <div className="row-actions queue-row-actions">
+                    <button
+                      type="button"
+                      className={`icon-btn heart-btn ${
+                        favoritedKeys.has(trackFavKey(entry.track.source, entry.track.source_id))
+                          ? 'heart-btn--active'
+                          : ''
+                      }`}
+                      title={
+                        favoritedKeys.has(trackFavKey(entry.track.source, entry.track.source_id))
+                          ? '取消收藏'
+                          : '收藏这首歌'
+                      }
+                      aria-label={`收藏 ${entry.track.title}`}
+                      onClick={() => onToggleFavorite(entry)}
+                    >
+                      <Heart
+                        size={15}
+                        fill={
+                          favoritedKeys.has(trackFavKey(entry.track.source, entry.track.source_id))
+                            ? 'currentColor'
+                            : 'none'
+                        }
+                      />
+                    </button>
+                    <ExternalMusicMenu
+                      track={entry.track}
+                      sources={searchSources}
+                      preferredSourceId={preferredSourceId}
+                      onChangePreferred={onChangePreferredSource}
+                      onManageSources={onManageSources}
+                      variant="compact"
+                    />
+                    {reorderPerm.allowed && (
+                      <>
                         <button
                           type="button"
                           className="icon-btn"
-                          disabled={busy}
-                          title="撤回点歌"
-                          aria-label={`撤回 ${entry.track.title}`}
-                          onClick={() => onRetract(entry.id)}
+                          disabled={busy || idx === 0}
+                          title="上移"
+                          aria-label={`上移 ${entry.track.title}`}
+                          onClick={() => onMove(entry.id, idx - 1)}
                         >
-                          <Trash2 size={15} />
+                          <ArrowUp size={15} />
                         </button>
-                      )}
-                    </div>
-                  )}
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={busy || idx === entries.length - 1}
+                          title="下移"
+                          aria-label={`下移 ${entry.track.title}`}
+                          onClick={() => onMove(entry.id, idx + 1)}
+                        >
+                          <ArrowDown size={15} />
+                        </button>
+                      </>
+                    )}
+                    {retractPerm.allowed && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        disabled={busy}
+                        title="撤回点歌"
+                        aria-label={`撤回 ${entry.track.title}`}
+                        onClick={() => onRetract(entry.id)}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
+                  </div>
                 </div>
               )
             })}

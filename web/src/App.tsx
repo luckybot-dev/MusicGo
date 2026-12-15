@@ -3,6 +3,7 @@ import {
   Disc3,
   FastForward,
   FileText,
+  Heart,
   ListMusic,
   Maximize2,
   Minimize2,
@@ -17,7 +18,9 @@ import {
   X,
 } from 'lucide-react'
 import { EntryPrompt } from './components/EntryPrompt'
+import { ExternalMusicMenu } from './components/ExternalMusicMenu'
 import { FogBackdrop } from './components/FogBackdrop'
+import { LibraryPane } from './components/LibraryPane'
 import { LyricsPane } from './components/LyricsPane'
 import { QueuePane } from './components/QueuePane'
 import { RequestPane } from './components/RequestPane'
@@ -84,15 +87,29 @@ import {
   type YouTubeObservedStatus,
   type YouTubeRecoveryState,
 } from './lib/youtubeRecovery'
+import {
+  getPreferredSearchSourceId,
+  loadExternalSearchSources,
+  saveExternalSearchSources,
+  setPreferredSearchSourceId,
+  trackFavKey,
+} from './lib/externalLinks'
 import { RoomWsClient, type WsConnectionStatus } from './lib/wsClient'
-import type { MeResponse, RoomSettings, SourceInfo } from './types/api'
+import type {
+  ExternalSearchSource,
+  MeResponse,
+  RoomSettings,
+  SourceInfo,
+  Track,
+} from './types/api'
 
-type TabId = 'lyrics' | 'queue' | 'request' | 'room'
+type TabId = 'lyrics' | 'queue' | 'request' | 'library' | 'room'
 
 const TABS: Array<{ id: TabId; label: string }> = [
   { id: 'lyrics', label: '歌词' },
   { id: 'queue', label: '队列' },
   { id: 'request', label: '点歌' },
+  { id: 'library', label: '收藏' },
   { id: 'room', label: '房间' },
 ]
 
@@ -101,6 +118,7 @@ const MOBILE_TABS: Array<{ id: MobileTabId; label: string }> = [
   { id: 'lyrics', label: '歌词' },
   { id: 'queue', label: '队列' },
   { id: 'request', label: '点歌' },
+  { id: 'library', label: '收藏' },
   { id: 'room', label: '房间' },
 ]
 
@@ -158,6 +176,14 @@ export function App() {
 
   const [audioUnlocked, setAudioUnlocked] = useState(false)
   const [autoplayBlocked, setAutoplayBlocked] = useState(false)
+  const [favoritedKeys, setFavoritedKeys] = useState<Set<string>>(() => new Set())
+  const [libraryRefreshKey, setLibraryRefreshKey] = useState(0)
+  const [searchSources, setSearchSourcesState] = useState<ExternalSearchSource[]>(
+    loadExternalSearchSources,
+  )
+  const [preferredSourceId, setPreferredSourceIdState] = useState<string>(() =>
+    getPreferredSearchSourceId(searchSources),
+  )
   const [playerErrorByEntry, setPlayerErrorByEntry] = useState<{ entryId: string; message: string } | null>(null)
   const [ytRecovery, setYtRecovery] = useState<YouTubeRecoveryState | null>(null)
   const [ytRetryGeneration, setYtRetryGeneration] = useState(0)
@@ -210,6 +236,45 @@ export function App() {
     setActiveTab(tab)
     setMobileTab(tab)
   }, [])
+
+  const handleChangePreferredSource = useCallback((sourceId: string) => {
+    setPreferredSourceIdState(sourceId)
+    setPreferredSearchSourceId(sourceId)
+  }, [])
+
+  const handleUpdateSearchSources = useCallback(
+    (nextSources: ExternalSearchSource[], nextPreferredId?: string) => {
+      setSearchSourcesState(nextSources)
+      saveExternalSearchSources(nextSources)
+      if (nextPreferredId) {
+        setPreferredSourceIdState(nextPreferredId)
+        setPreferredSearchSourceId(nextPreferredId)
+      } else {
+        setPreferredSourceIdState((prev) => {
+          const valid = nextSources.some((s) => s.id === prev)
+            ? prev
+            : nextSources[0]?.id ?? 'spotify'
+          if (valid !== prev) {
+            setPreferredSearchSourceId(valid)
+          }
+          return valid
+        })
+      }
+    },
+    [],
+  )
+
+  const handleManageSearchSources = useCallback(() => {
+    selectPanelTab('room')
+    window.requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        document.getElementById('external-search-prefs')?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        })
+      }, 60)
+    })
+  }, [selectPanelTab])
 
   // Track responsive layout mode across window resize and orientation changes
   useEffect(() => {
@@ -1003,6 +1068,87 @@ export function App() {
     }
   }, [])
 
+  const handleToggleFavoriteTrack = useCallback(
+    async (
+      track: Track,
+      entryId?: string,
+      ctx?: { room_id?: string; room_name?: string; requested_by_name?: string },
+    ) => {
+      if (!api) return
+      const key = trackFavKey(track.source, track.source_id)
+      const wasFav = favoritedKeys.has(key)
+      setFavoritedKeys((prev) => {
+        const next = new Set(prev)
+        if (wasFav) next.delete(key)
+        else next.add(key)
+        return next
+      })
+      try {
+        if (wasFav) {
+          await api.unfavoriteTrack(track.source, track.source_id)
+        } else if (ctx?.room_id && entryId) {
+          try {
+            await api.favoriteRoomEntry(ctx.room_id, entryId)
+          } catch (err) {
+            if (err instanceof MusicGoApiError && err.code === 'not_found') {
+              await api.favoriteTrack(track, ctx)
+            } else {
+              throw err
+            }
+          }
+        } else {
+          await api.favoriteTrack(track, ctx)
+        }
+        setLibraryRefreshKey((k) => k + 1)
+      } catch (err) {
+        setFavoritedKeys((prev) => {
+          const next = new Set(prev)
+          if (wasFav) next.add(key)
+          else next.delete(key)
+          return next
+        })
+        setControlError(formatApiErrorMessage(err))
+      }
+    },
+    [api, favoritedKeys],
+  )
+
+  const checkVisibleFavoritesSignature = useMemo(() => {
+    const snap = roomState.snapshot
+    if (!snap) return ''
+    const keys: string[] = []
+    if (snap.playback.entry) {
+      keys.push(trackFavKey(snap.playback.entry.track.source, snap.playback.entry.track.source_id))
+    }
+    for (const q of snap.queue) {
+      keys.push(trackFavKey(q.track.source, q.track.source_id))
+    }
+    for (const h of snap.history.slice(0, 20)) {
+      keys.push(trackFavKey(h.track.source, h.track.source_id))
+    }
+    return Array.from(new Set(keys)).sort().join('|')
+  }, [roomState.snapshot])
+
+  useEffect(() => {
+    if (!api || !checkVisibleFavoritesSignature) return
+    const tracks = checkVisibleFavoritesSignature.split('|').map((k) => {
+      const idx = k.indexOf(':')
+      return { source: k.slice(0, idx), source_id: k.slice(idx + 1) }
+    })
+    const ac = new AbortController()
+    api
+      .checkFavorites(tracks, ac.signal)
+      .then((favs) => {
+        if (!ac.signal.aborted) {
+          setFavoritedKeys(new Set(favs))
+        }
+      })
+      .catch(() => {
+        // ignore abort or transient check errors
+      })
+    return () => ac.abort()
+  }, [api, checkVisibleFavoritesSignature, libraryRefreshKey])
+
   // Global keyboard shortcuts: Space, ArrowLeft/Right, /, F
   useEffect(() => {
     if (!snapshot) return
@@ -1309,6 +1455,48 @@ export function App() {
                     {playbackStatus === 'paused' && <span className="role-tag">已暂停</span>}
                   </div>
                 )}
+                {currentEntry && currentTrack && (
+                  <div className="track-quick-actions">
+                    <button
+                      type="button"
+                      className={`secondary-btn heart-btn ${
+                        favoritedKeys.has(trackFavKey(currentTrack.source, currentTrack.source_id))
+                          ? 'heart-btn--active'
+                          : ''
+                      }`}
+                      onClick={() =>
+                        void handleToggleFavoriteTrack(currentTrack, currentEntry.id, {
+                          room_id: snapshot.id,
+                          room_name: snapshot.name,
+                          requested_by_name:
+                            currentEntry.on_behalf_of || requester?.name || currentEntry.requested_by,
+                        })
+                      }
+                    >
+                      <Heart
+                        size={15}
+                        fill={
+                          favoritedKeys.has(trackFavKey(currentTrack.source, currentTrack.source_id))
+                            ? 'currentColor'
+                            : 'none'
+                        }
+                      />
+                      <span>
+                        {favoritedKeys.has(trackFavKey(currentTrack.source, currentTrack.source_id))
+                          ? '已收藏'
+                          : '收藏'}
+                      </span>
+                    </button>
+                    <ExternalMusicMenu
+                      track={currentTrack}
+                      sources={searchSources}
+                      preferredSourceId={preferredSourceId}
+                      onChangePreferred={handleChangePreferredSource}
+                      onManageSources={handleManageSearchSources}
+                      variant="dock"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="scrubber-wrap">
@@ -1580,6 +1768,19 @@ export function App() {
                 playingEntryId={snapshot.playback.entry_id}
                 busyEntryId={busyEntryId}
                 actionError={queueError}
+                favoritedKeys={favoritedKeys}
+                searchSources={searchSources}
+                preferredSourceId={preferredSourceId}
+                onChangePreferredSource={handleChangePreferredSource}
+                onManageSources={handleManageSearchSources}
+                onToggleFavorite={(entry) => {
+                  const m = snapshot.members.find((mm) => mm.user_id === entry.requested_by)
+                  void handleToggleFavoriteTrack(entry.track, entry.id, {
+                    room_id: snapshot.id,
+                    room_name: snapshot.name,
+                    requested_by_name: entry.on_behalf_of || m?.name || entry.requested_by,
+                  })
+                }}
                 onMove={async (entryId, pos) => {
                   if (!api || !roomId) return
                   setBusyEntryId(entryId)
@@ -1656,8 +1857,34 @@ export function App() {
               />
             )}
 
+            {activeTab === 'library' && (
+              <LibraryPane
+                api={api}
+                roomId={roomId}
+                refreshKey={libraryRefreshKey}
+                searchSources={searchSources}
+                preferredSourceId={preferredSourceId}
+                onChangePreferredSource={handleChangePreferredSource}
+                onManageSources={handleManageSearchSources}
+                onEnqueueTrack={async (track) => {
+                  if (!api || !roomId) return
+                  try {
+                    if (track.source === 'fake' && track.url) {
+                      await api.enqueueByUrl(roomId, track.url)
+                    } else {
+                      await api.enqueueByTrackId(roomId, track.source, track.source_id)
+                    }
+                  } catch (err) {
+                    throw new Error(formatApiErrorMessage(err))
+                  }
+                }}
+                onLibraryChanged={() => setLibraryRefreshKey((k) => k + 1)}
+              />
+            )}
+
             {activeTab === 'room' && (
               <RoomPane
+                api={api}
                 snapshot={snapshot}
                 actor={actor}
                 sourceUrl={serverSourceUrl}
@@ -1665,6 +1892,15 @@ export function App() {
                 activeYouTubeVideoId={isYouTube && currentEntry ? currentEntry.track.source_id : null}
                 ytObservedStatus={ytObservedStatus}
                 ytEnvHints={envHints}
+                favoritedKeys={favoritedKeys}
+                searchSources={searchSources}
+                preferredSourceId={preferredSourceId}
+                onChangePreferredSource={handleChangePreferredSource}
+                onUpdateSearchSources={handleUpdateSearchSources}
+                onToggleFavoriteTrack={(track, entryId, ctx) =>
+                  void handleToggleFavoriteTrack(track, entryId, ctx)
+                }
+                onPlaylistCreated={() => setLibraryRefreshKey((k) => k + 1)}
                 onObservedYouTubeStatusChange={handleRoomObservedStatusChange}
                 onOpenYouTubeLogin={handleOpenYouTubeLogin}
                 onResetInvite={async () => {
@@ -1832,10 +2068,12 @@ export function App() {
                   ? Disc3
                   : tab.id === 'lyrics'
                     ? FileText
-                    : tab.id === 'queue'
-                      ? ListMusic
-                      : tab.id === 'request'
-                        ? Search
+                  : tab.id === 'queue'
+                    ? ListMusic
+                    : tab.id === 'request'
+                      ? Search
+                      : tab.id === 'library'
+                        ? Heart
                         : Settings2
               return (
                 <button

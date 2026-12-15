@@ -11,6 +11,7 @@ import (
 
 	"github.com/luckybot-dev/MusicGo/server/internal/domain"
 	"github.com/luckybot-dev/MusicGo/server/internal/filter"
+	"github.com/luckybot-dev/MusicGo/server/internal/lyrics"
 	"github.com/luckybot-dev/MusicGo/server/internal/server"
 	"github.com/luckybot-dev/MusicGo/server/internal/store"
 )
@@ -515,6 +516,30 @@ func (b *Bot) OnCardAction(ctx context.Context, a CardActionInput) (reply CardRe
 		b.notifier.Ensure(roomID)
 		return b.refreshReply(ctx, a, roomID, "已撤回《"+ptTruncate(safeTitle, 30)+"》", "success")
 
+	case ControlActionFavoriteCurrent:
+		user := b.resolveMember(ctx, a.ChatID, roomID, a.OpenID, true, true)
+		if user == nil {
+			return toastErr("身份创建失败，请稍后再试")
+		}
+		added, title, errCode := b.favoriteRoomEntry(ctx, roomID, entryID, user)
+		switch errCode {
+		case "idle":
+			return toastWarn("当前没有正在播放的歌曲")
+		case "not_found":
+			return toastWarn("未找到对应的歌曲记录")
+		case "blocked":
+			return toastWarn(filter.BlockedMessage)
+		case "limit":
+			return toastWarn("你的收藏曲目已达上限")
+		case "err":
+			return toastErr("收藏失败，请稍后再试")
+		}
+		safeTitle := ptTruncate(b.safeExternal(ctx, title), 30)
+		if added {
+			return toastSuccess("已收藏《" + safeTitle + "》")
+		}
+		return toastInfo("《" + safeTitle + "》已在你的收藏中")
+
 	case ControlActionRefresh, ControlActionCloseSearch:
 		return b.refreshReply(ctx, a, roomID, "已刷新", "info")
 
@@ -593,4 +618,71 @@ func displayNameOf(snap server.Snapshot, userID string) (string, string) {
 // joinLines 逐行拼接（机器人/真人纯文本回复用）。
 func joinLines(lines []string) string {
 	return strings.Join(lines, "\n")
+}
+
+func (b *Bot) favoriteRoomEntry(ctx context.Context, roomID, entryID string, user *store.User) (added bool, title string, errCode string) {
+	var in store.PlaylistItemInput
+	var found bool
+	var idle bool
+	err := b.rt.Read(roomID, func(r *domain.Room, _ server.Live) {
+		in.RoomID = r.ID
+		in.RoomName = r.Name
+		targetID := entryID
+		if targetID == "" {
+			if r.Current == nil {
+				idle = true
+				return
+			}
+			targetID = r.Current.ID
+		}
+		if r.Current != nil && r.Current.ID == targetID {
+			found = true
+			in.Track = r.Current.Track
+			in.RequestedByName = r.Current.OnBehalfOf
+			if in.RequestedByName == "" {
+				in.RequestedByName, _ = r.Current.RequestedBy, ""
+				if m := r.Member(r.Current.RequestedBy); m != nil && m.Name != "" {
+					in.RequestedByName = m.Name
+				}
+			}
+			return
+		}
+		for _, h := range r.History {
+			if h.EntryID == targetID {
+				found = true
+				in.Track = h.Track
+				in.RequestedByName = h.OnBehalfOf
+				if in.RequestedByName == "" {
+					in.RequestedByName = h.RequestedBy
+					if m := r.Member(h.RequestedBy); m != nil && m.Name != "" {
+						in.RequestedByName = m.Name
+					}
+				}
+				return
+			}
+		}
+	})
+	if err != nil {
+		return false, "", "err"
+	}
+	if idle {
+		return false, "", "idle"
+	}
+	if !found {
+		return false, "", "not_found"
+	}
+	if b.checker().Check(ctx, "card_favorite", in.Track.Title, in.Track.Artist) {
+		return false, "", "blocked"
+	}
+	in.CleanQuery = lyrics.BuildCleanQuery(in.Track.Title, in.Track.Artist)
+	in.RoomName = filter.SanitizeText(ctx, b.checker(), "room_name", in.RoomName)
+	in.RequestedByName = filter.SanitizeText(ctx, b.checker(), "requester", in.RequestedByName)
+	added, _, err = b.st.AddFavorite(ctx, user.ID, in, b.clock.Now())
+	if err != nil {
+		if errors.Is(err, store.ErrPlaylistItemsLimitExceeded) {
+			return false, "", "limit"
+		}
+		return false, "", "err"
+	}
+	return added, in.Track.Title, ""
 }

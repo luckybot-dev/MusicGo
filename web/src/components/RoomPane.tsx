@@ -1,5 +1,32 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { Copy, LogOut, RefreshCw, Shield, UserMinus } from 'lucide-react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  Download,
+  Heart,
+  Layers,
+  ListPlus,
+  LogOut,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  Trash2,
+  UserMinus,
+  X,
+} from 'lucide-react'
+import { formatApiErrorMessage, type MusicGoApiClient } from '../lib/apiClient'
+import {
+  DEFAULT_SEARCH_SOURCES,
+  cloneDefaultSearchSources,
+  createCustomSourceId,
+  sanitizeHttpUrl,
+  trackFavKey,
+  validateSearchUrlTemplate,
+} from '../lib/externalLinks'
 import { sanitizeSourceUrl } from '../lib/lyrics'
 import { formatTime } from '../lib/playbackSync'
 import {
@@ -13,10 +40,23 @@ import {
 } from '../lib/permissions'
 import { activeDJs, formatEntryRequester, parseSettingNumber } from '../lib/roomState'
 import type { YouTubeEnvHints, YouTubeObservedStatus } from '../lib/youtubeRecovery'
+import { ExternalMusicMenu } from './ExternalMusicMenu'
+import { SearchSourceIcon } from './PlatformIcons'
 import { YouTubeRoomSection } from './YouTubeRoomSection'
-import type { OrderMode, RoomMember, RoomSettings, RoomSnapshot } from '../types/api'
+import type {
+  ExportFormat,
+  ExternalSearchSource,
+  HistorySession,
+  OrderMode,
+  RoomMember,
+  RoomPlayHistoryItem,
+  RoomSettings,
+  RoomSnapshot,
+  Track,
+} from '../types/api'
 
 interface RoomPaneProps {
+  api?: MusicGoApiClient | null
   snapshot: RoomSnapshot
   actor: ActorContext
   sourceUrl?: string | null
@@ -24,6 +64,20 @@ interface RoomPaneProps {
   activeYouTubeVideoId: string | null
   ytObservedStatus: YouTubeObservedStatus
   ytEnvHints: YouTubeEnvHints
+  favoritedKeys?: Set<string>
+  searchSources?: ExternalSearchSource[]
+  preferredSourceId?: string
+  onChangePreferredSource?: (sourceId: string) => void
+  onUpdateSearchSources?: (
+    sources: ExternalSearchSource[],
+    nextPreferredSourceId?: string,
+  ) => void
+  onToggleFavoriteTrack?: (
+    track: Track,
+    entryId?: string,
+    ctx?: { room_id?: string; room_name?: string; requested_by_name?: string },
+  ) => void
+  onPlaylistCreated?: () => void
   onObservedYouTubeStatusChange: (status: YouTubeObservedStatus) => void
   onOpenYouTubeLogin: (videoId?: string | null) => void
   onResetInvite: () => Promise<void>
@@ -58,7 +112,43 @@ const ROLE_LABELS: Record<RoomMember['role'], string> = {
   member: '成员',
 }
 
+const EMPTY_FAVORITED_KEYS = new Set<string>()
+const noopChangePreferredSource = () => {}
+const noopUpdateSearchSources = () => {}
+const noopToggleFavoriteTrack = () => {}
+
+function formatSessionRange(startedAt: string, endedAt: string, ongoing: boolean): string {
+  const s = new Date(startedAt)
+  const e = new Date(endedAt)
+  const sTime = s.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  const eTime = e.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  const today = new Date()
+  const dayLabel =
+    s.toDateString() === today.toDateString()
+      ? '今天'
+      : `${s.getMonth() + 1}/${s.getDate()}`
+  return ongoing ? `${dayLabel} ${sTime} 起 · 进行中` : `${dayLabel} ${sTime}–${eTime}`
+}
+
+function defaultSessionPlaylistName(roomName: string, session: HistorySession): string {
+  const d = new Date(session.started_at)
+  return `${roomName} · ${d.getMonth() + 1}/${d.getDate()}`
+}
+
+function downloadExportText(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
 export function RoomPane({
+  api = null,
   snapshot,
   actor,
   sourceUrl,
@@ -66,6 +156,13 @@ export function RoomPane({
   activeYouTubeVideoId,
   ytObservedStatus,
   ytEnvHints,
+  favoritedKeys = EMPTY_FAVORITED_KEYS,
+  searchSources = DEFAULT_SEARCH_SOURCES,
+  preferredSourceId = 'spotify',
+  onChangePreferredSource = noopChangePreferredSource,
+  onUpdateSearchSources = noopUpdateSearchSources,
+  onToggleFavoriteTrack = noopToggleFavoriteTrack,
+  onPlaylistCreated,
   onObservedYouTubeStatusChange,
   onOpenYouTubeLogin,
   onResetInvite,
@@ -89,9 +186,138 @@ export function RoomPane({
 
   const [saving, setSaving] = useState(false)
   const [formDirty, setFormDirty] = useState(false)
+  const [sourceEditorMode, setSourceEditorMode] = useState<'closed' | 'add' | string>('closed')
+  const [sourceNameInput, setSourceNameInput] = useState('')
+  const [sourceUrlInput, setSourceUrlInput] = useState('')
+  const [sourceFormError, setSourceFormError] = useState<string | null>(null)
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [confirmTransferId, setConfirmTransferId] = useState<string | null>(null)
+
+  // Session history & export picker state
+  const [historyMode, setHistoryMode] = useState<'timeline' | 'sessions'>('timeline')
+  const [sessions, setSessions] = useState<HistorySession[]>([])
+  const [sessionsLoading, setSessionsLoading] = useState(false)
+  const [sessionsError, setSessionsError] = useState<string | null>(null)
+  const [sessionsNotice, setSessionsNotice] = useState<string | null>(null)
+  const [pickerSessionKey, setPickerSessionKey] = useState<string | null>(null)
+  const [pickerItems, setPickerItems] = useState<RoomPlayHistoryItem[]>([])
+  const [pickerChecked, setPickerChecked] = useState<Set<string>>(new Set())
+  const [pickerMergedIdx, setPickerMergedIdx] = useState<number>(0)
+  const [pickerName, setPickerName] = useState('')
+  const [pickerBusy, setPickerBusy] = useState(false)
+
+  const loadSessions = useCallback(async () => {
+    if (!api) return
+    setSessionsLoading(true)
+    setSessionsError(null)
+    try {
+      const res = await api.getHistorySessions(snapshot.id, { gapMinutes: 60, limitSessions: 20 })
+      setSessions(res.sessions)
+    } catch (err) {
+      setSessionsError(formatApiErrorMessage(err))
+    } finally {
+      setSessionsLoading(false)
+    }
+  }, [api, snapshot.id])
+
+  useEffect(() => {
+    if (historyMode === 'sessions') {
+      void loadSessions()
+    }
+  }, [historyMode, snapshot.history.length, loadSessions])
+
+  const openSessionPicker = (sessionIdx: number) => {
+    const sess = sessions[sessionIdx]
+    if (!sess) return
+    if (pickerSessionKey === sess.session_key) {
+      setPickerSessionKey(null)
+      return
+    }
+    setPickerSessionKey(sess.session_key)
+    setPickerItems(sess.items)
+    setPickerChecked(new Set(sess.items.map((it) => it.entry_id)))
+    setPickerMergedIdx(sessionIdx)
+    setPickerName(defaultSessionPlaylistName(snapshot.name, sess))
+    setSessionsNotice(null)
+    setSessionsError(null)
+  }
+
+  const handleMergePreviousSession = () => {
+    const nextIdx = pickerMergedIdx + 1
+    const older = sessions[nextIdx]
+    if (!older) return
+    const existingIds = new Set(pickerItems.map((it) => it.entry_id))
+    const merged = [
+      ...older.items.filter((it) => !existingIds.has(it.entry_id)),
+      ...pickerItems,
+    ]
+    setPickerItems(merged)
+    setPickerChecked((prev) => {
+      const next = new Set(prev)
+      for (const it of older.items) {
+        next.add(it.entry_id)
+      }
+      return next
+    })
+    setPickerMergedIdx(nextIdx)
+  }
+
+  const handleSaveSessionPlaylist = async () => {
+    if (!api || !pickerName.trim()) return
+    const selectedIds = pickerItems
+      .filter((it) => pickerChecked.has(it.entry_id))
+      .map((it) => it.entry_id)
+    if (selectedIds.length === 0) return
+    setPickerBusy(true)
+    setSessionsError(null)
+    try {
+      const res = await api.createPlaylist({
+        name: pickerName.trim(),
+        from_room_history: { room_id: snapshot.id, entry_ids: selectedIds },
+      })
+      setSessionsNotice(`已存为歌单「${res.playlist.name}」（共 ${res.added} 首）`)
+      setPickerSessionKey(null)
+      onPlaylistCreated?.()
+    } catch (err) {
+      setSessionsError(formatApiErrorMessage(err))
+    } finally {
+      setPickerBusy(false)
+    }
+  }
+
+  const handleExportSession = async (format: ExportFormat, copyTxt = false) => {
+    if (!api) return
+    const selectedIds = pickerItems
+      .filter((it) => pickerChecked.has(it.entry_id))
+      .map((it) => it.entry_id)
+    if (selectedIds.length === 0) return
+    setPickerBusy(true)
+    setSessionsError(null)
+    try {
+      const res = await api.exportRoomHistory(snapshot.id, format, {
+        entryIds: selectedIds,
+        clean: true,
+      })
+      if (copyTxt && format === 'txt') {
+        await navigator.clipboard.writeText(res.text)
+        setSessionsNotice('已复制本场歌单文本（可粘贴到网易云 / Soundiiz）')
+      } else {
+        const mime =
+          format === 'csv'
+            ? 'text/csv;charset=utf-8'
+            : format === 'json'
+              ? 'application/json;charset=utf-8'
+              : 'text/plain;charset=utf-8'
+        downloadExportText(res.filename ?? `musicgo-session.${format}`, res.text, mime)
+        setSessionsNotice(`已导出本场 ${format.toUpperCase()} 文件`)
+      }
+    } catch (err) {
+      setSessionsError(formatApiErrorMessage(err))
+    } finally {
+      setPickerBusy(false)
+    }
+  }
 
   useEffect(() => {
     setFormDirty(false)
@@ -592,25 +818,525 @@ export function RoomPane({
 
       {/* Recent History */}
       <div className="section-block">
-        <h3 className="section-heading">最近播放（{snapshot.history.length} 首）</h3>
-        <div className="list-surface">
-          {snapshot.history.length === 0 ? (
-            <div className="empty-state">暂无播放历史记录。</div>
-          ) : (
-            snapshot.history.slice(0, 20).map((item) => (
-              <div key={`${item.entry_id}-${item.started_at}`} className="list-row">
-                <div className="row-main">
-                  <div className="row-title" title={item.track.title}>
-                    {item.track.title}
+        <div className="field-row section-header-row">
+          <h3 className="section-heading">最近播放（{snapshot.history.length} 首）</h3>
+          <div className="history-mode-toggle" role="tablist" aria-label="历史显示方式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={historyMode === 'timeline'}
+              className={`mini-btn ${historyMode === 'timeline' ? 'mini-btn--active' : ''}`}
+              onClick={() => setHistoryMode('timeline')}
+            >
+              时间线
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={historyMode === 'sessions'}
+              className={`mini-btn ${historyMode === 'sessions' ? 'mini-btn--active' : ''}`}
+              onClick={() => setHistoryMode('sessions')}
+            >
+              <Layers size={13} />
+              <span>按场次</span>
+            </button>
+          </div>
+        </div>
+
+        {sessionsError && (
+          <div className="inline-notice" role="alert">
+            <strong>提示</strong>
+            <span>{sessionsError}</span>
+          </div>
+        )}
+        {sessionsNotice && (
+          <div className="inline-notice inline-notice--ok" role="status">
+            <strong>完成</strong>
+            <span>{sessionsNotice}</span>
+          </div>
+        )}
+
+        {historyMode === 'timeline' ? (
+          <div className="list-surface">
+            {snapshot.history.length === 0 ? (
+              <div className="empty-state">暂无播放历史记录。</div>
+            ) : (
+              snapshot.history.slice(0, 20).map((item) => {
+                const reqLabel = formatEntryRequester(memberMap, item.requested_by, item.on_behalf_of)
+                const isFav = favoritedKeys.has(trackFavKey(item.track.source, item.track.source_id))
+                return (
+                  <div key={`${item.entry_id}-${item.started_at}`} className="list-row">
+                    <div className="row-main">
+                      <div className="row-title" title={item.track.title}>
+                        {item.track.title}
+                      </div>
+                      <div className="row-sub">
+                        {item.track.artist} · 点歌：{reqLabel}
+                      </div>
+                    </div>
+                    <span className="tnum row-sub">{formatTime(item.track.duration_sec)}</span>
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className={`icon-btn heart-btn ${isFav ? 'heart-btn--active' : ''}`}
+                        title={isFav ? '取消收藏' : '收藏这首歌'}
+                        aria-label={`收藏 ${item.track.title}`}
+                        onClick={() =>
+                          onToggleFavoriteTrack(item.track, item.entry_id, {
+                            room_id: snapshot.id,
+                            room_name: snapshot.name,
+                            requested_by_name: reqLabel,
+                          })
+                        }
+                      >
+                        <Heart size={15} fill={isFav ? 'currentColor' : 'none'} />
+                      </button>
+                      <ExternalMusicMenu
+                        track={item.track}
+                        cleanQuery={item.clean_query}
+                        sources={searchSources}
+                        preferredSourceId={preferredSourceId}
+                        onChangePreferred={onChangePreferredSource}
+                        variant="compact"
+                      />
+                    </div>
                   </div>
-                  <div className="row-sub">
-                    {item.track.artist} · 点歌：{formatEntryRequester(memberMap, item.requested_by, item.on_behalf_of)}
+                )
+              })
+            )}
+          </div>
+        ) : sessionsLoading ? (
+          <div className="list-surface">
+            <div className="empty-state">正在按听歌场次整理...</div>
+          </div>
+        ) : sessions.length === 0 ? (
+          <div className="list-surface">
+            <div className="empty-state">暂无场次记录。</div>
+          </div>
+        ) : (
+          <div className="session-list">
+            {sessions.map((sess, idx) => {
+              const pickerOpen = pickerSessionKey === sess.session_key
+              return (
+                <div key={sess.session_key} className="session-card">
+                  <div className="session-card-head">
+                    <div className="row-main">
+                      <div className="row-title">
+                        {formatSessionRange(sess.started_at, sess.ended_at, sess.ongoing)}
+                      </div>
+                      <div className="row-sub">
+                        共 {sess.track_count} 首
+                        {sess.dj_sets.length > 0 ? ` · 含 ${sess.dj_sets.length} 个 DJ 段落` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => openSessionPicker(idx)}
+                    >
+                      <ListPlus size={13} />
+                      <span>{pickerOpen ? '收起' : '存歌单 / 导出'}</span>
+                    </button>
+                  </div>
+
+                  {pickerOpen && (
+                    <div className="session-picker">
+                      <div className="session-picker-tools">
+                        <input
+                          type="text"
+                          className="text-input"
+                          maxLength={60}
+                          value={pickerName}
+                          onChange={(e) => setPickerName(e.currentTarget.value)}
+                          placeholder="歌单名称"
+                        />
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          disabled={pickerBusy || pickerChecked.size === 0 || !pickerName.trim()}
+                          onClick={() => void handleSaveSessionPlaylist()}
+                        >
+                          <ListPlus size={13} />
+                          <span>存为歌单 ({pickerChecked.size})</span>
+                        </button>
+                      </div>
+                      <div className="session-picker-actions">
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          disabled={pickerBusy || pickerChecked.size === 0}
+                          onClick={() => void handleExportSession('csv')}
+                        >
+                          <Download size={13} />
+                          <span>导出 CSV</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          disabled={pickerBusy || pickerChecked.size === 0}
+                          onClick={() => void handleExportSession('txt', true)}
+                        >
+                          <Copy size={13} />
+                          <span>复制文本</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          disabled={pickerBusy || pickerChecked.size === 0}
+                          onClick={() => void handleExportSession('json')}
+                        >
+                          <Download size={13} />
+                          <span>JSON</span>
+                        </button>
+                        {pickerMergedIdx + 1 < sessions.length && (
+                          <button
+                            type="button"
+                            className="mini-btn"
+                            disabled={pickerBusy}
+                            onClick={handleMergePreviousSession}
+                          >
+                            合并上一场
+                          </button>
+                        )}
+                      </div>
+                      <div className="session-picker-list">
+                        {pickerItems.map((it) => {
+                          const checked = pickerChecked.has(it.entry_id)
+                          return (
+                            <label key={it.entry_id} className="session-check-row">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const on = e.currentTarget.checked
+                                  setPickerChecked((prev) => {
+                                    const next = new Set(prev)
+                                    if (on) next.add(it.entry_id)
+                                    else next.delete(it.entry_id)
+                                    return next
+                                  })
+                                }}
+                              />
+                              <span className="session-check-title">{it.track.title}</span>
+                              <span className="row-sub">{it.track.artist}</span>
+                            </label>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="list-surface">
+                    {sess.items.map((item) => {
+                      const isFav = favoritedKeys.has(
+                        trackFavKey(item.track.source, item.track.source_id),
+                      )
+                      return (
+                        <div key={item.entry_id} className="list-row">
+                          <div className="row-main">
+                            <div className="row-title" title={item.track.title}>
+                              {item.track.title}
+                            </div>
+                            <div className="row-sub">
+                              {item.track.artist || '未知歌手'} · {item.on_behalf_of || item.requested_by_name}
+                              {item.set_id ? ' · DJ 段落' : ''}
+                            </div>
+                          </div>
+                          <div className="row-actions">
+                            <button
+                              type="button"
+                              className={`icon-btn heart-btn ${isFav ? 'heart-btn--active' : ''}`}
+                              title={isFav ? '取消收藏' : '收藏这首歌'}
+                              aria-label={`收藏 ${item.track.title}`}
+                              onClick={() =>
+                                onToggleFavoriteTrack(item.track, item.entry_id, {
+                                  room_id: snapshot.id,
+                                  room_name: snapshot.name,
+                                  requested_by_name: item.on_behalf_of || item.requested_by_name,
+                                })
+                              }
+                            >
+                              <Heart size={15} fill={isFav ? 'currentColor' : 'none'} />
+                            </button>
+                            <ExternalMusicMenu
+                              track={item.track}
+                              cleanQuery={item.clean_query}
+                              sources={searchSources}
+                              preferredSourceId={preferredSourceId}
+                              onChangePreferred={onChangePreferredSource}
+                              variant="compact"
+                            />
+                          </div>
+                        </div>
+                      )
+                    })}
                   </div>
                 </div>
-                <span className="tnum row-sub">{formatTime(item.track.duration_sec)}</span>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Local External Search Preference */}
+      <div className="section-block" id="external-search-prefs">
+        <div className="field-row section-header-row">
+          <h3 className="section-heading">本机偏好 · 外部搜歌来源</h3>
+          <span className="row-sub">支持排序与 %s 模板自定义，仅保存在当前设备</span>
+        </div>
+
+        <div className="list-surface pref-card">
+          <div className="pref-toolbar">
+            <span className="row-sub">
+              共 {searchSources.length} 个来源 · 在搜索网址中用 <code>%s</code> 表示歌名
+            </span>
+            <div className="pref-toolbar-actions">
+              <button
+                type="button"
+                className="secondary-btn secondary-btn--sm"
+                onClick={() => {
+                  setSourceEditorMode('add')
+                  setSourceNameInput('')
+                  setSourceUrlInput('')
+                  setSourceFormError(null)
+                }}
+              >
+                <Plus size={14} />
+                <span>添加来源</span>
+              </button>
+              <button
+                type="button"
+                className="secondary-btn secondary-btn--sm"
+                title="恢复为默认的 5 个音乐平台"
+                onClick={() => {
+                  onUpdateSearchSources(cloneDefaultSearchSources(), 'spotify')
+                  setSourceEditorMode('closed')
+                  setSourceFormError(null)
+                }}
+              >
+                <RotateCcw size={13} />
+                <span>恢复默认</span>
+              </button>
+            </div>
+          </div>
+
+          {sourceEditorMode !== 'closed' ? (
+            <form
+              className="pref-source-form"
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault()
+                const trimmedName = sourceNameInput.trim()
+                const trimmedUrl = sourceUrlInput.trim()
+                if (!trimmedName) {
+                  setSourceFormError('请输入搜索来源名称（例如：酷狗音乐）')
+                  return
+                }
+                const urlErr = validateSearchUrlTemplate(trimmedUrl)
+                if (urlErr) {
+                  setSourceFormError(urlErr)
+                  return
+                }
+                if (sourceEditorMode === 'add') {
+                  const created: ExternalSearchSource = {
+                    id: createCustomSourceId(searchSources),
+                    name: trimmedName.slice(0, 24),
+                    urlTemplate: trimmedUrl,
+                    builtin: false,
+                    icon: 'custom',
+                  }
+                  onUpdateSearchSources([...searchSources, created])
+                } else {
+                  const next = searchSources.map((src) =>
+                    src.id === sourceEditorMode
+                      ? { ...src, name: trimmedName.slice(0, 24), urlTemplate: trimmedUrl }
+                      : src,
+                  )
+                  onUpdateSearchSources(next)
+                }
+                setSourceEditorMode('closed')
+                setSourceNameInput('')
+                setSourceUrlInput('')
+                setSourceFormError(null)
+              }}
+            >
+              <div className="pref-form-head">
+                <span>{sourceEditorMode === 'add' ? '新增搜索来源' : '编辑搜索来源'}</span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="关闭表单"
+                  onClick={() => {
+                    setSourceEditorMode('closed')
+                    setSourceFormError(null)
+                  }}
+                >
+                  <X size={14} />
+                </button>
               </div>
-            ))
-          )}
+              <div className="pref-form-fields">
+                <input
+                  type="text"
+                  className="text-input"
+                  maxLength={24}
+                  placeholder="名称，如：酷狗音乐 / Bandcamp"
+                  aria-label="搜索来源名称"
+                  value={sourceNameInput}
+                  onChange={(e) => {
+                    setSourceNameInput(e.target.value)
+                    setSourceFormError(null)
+                  }}
+                />
+                <input
+                  type="url"
+                  className="text-input"
+                  placeholder="搜索网址模板，如：https://www.kugou.com/yy/html/search.html#searchType=song&searchKeyWord=%s"
+                  aria-label="搜索网址模板"
+                  value={sourceUrlInput}
+                  onChange={(e) => {
+                    setSourceUrlInput(e.target.value)
+                    setSourceFormError(null)
+                  }}
+                />
+              </div>
+              {(() => {
+                const candidate = sourceUrlInput.trim()
+                const preview =
+                  candidate && !validateSearchUrlTemplate(candidate)
+                    ? sanitizeHttpUrl(
+                        candidate.split('%s').join(encodeURIComponent('周杰伦 晴天')),
+                      )
+                    : null
+                return preview ? (
+                  <div className="pref-preview-url" title={preview}>
+                    示例预览：{preview}
+                  </div>
+                ) : null
+              })()}
+              {sourceFormError ? <p className="inline-notice">{sourceFormError}</p> : null}
+              <div className="pref-form-actions">
+                <button
+                  type="button"
+                  className="secondary-btn secondary-btn--sm"
+                  onClick={() => {
+                    setSourceEditorMode('closed')
+                    setSourceFormError(null)
+                  }}
+                >
+                  取消
+                </button>
+                <button type="submit" className="primary-btn">
+                  <Check size={14} />
+                  <span>{sourceEditorMode === 'add' ? '添加' : '保存'}</span>
+                </button>
+              </div>
+            </form>
+          ) : null}
+
+          <div className="pref-source-list" role="list" aria-label="外部搜歌来源列表">
+            {searchSources.map((src, idx) => {
+              const isDefault = src.id === preferredSourceId
+              const canMoveUp = idx > 0
+              const canMoveDown = idx < searchSources.length - 1
+              const canDelete = searchSources.length > 1
+              return (
+                <div
+                  key={src.id}
+                  role="listitem"
+                  className={`pref-source-row ${isDefault ? 'pref-source-row--default' : ''}`}
+                >
+                  <div className="pref-source-main">
+                    <div className="pref-source-icon">
+                      <SearchSourceIcon source={src} size={16} />
+                    </div>
+                    <div className="pref-source-meta">
+                      <div className="pref-source-name-row">
+                        <span className="pref-source-name">{src.name}</span>
+                        {isDefault ? <span className="pref-default-tag">默认</span> : null}
+                      </div>
+                      <div className="pref-source-url" title={src.urlTemplate}>
+                        {src.urlTemplate}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="pref-source-actions">
+                    <button
+                      type="button"
+                      className={`secondary-btn secondary-btn--sm ${isDefault ? 'pref-btn-active' : ''}`}
+                      disabled={isDefault}
+                      aria-label={isDefault ? `${src.name} 当前为默认来源` : `设 ${src.name} 为默认`}
+                      onClick={() => onChangePreferredSource(src.id)}
+                    >
+                      <span>{isDefault ? '当前默认' : '设为默认'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      disabled={!canMoveUp}
+                      title="上移"
+                      aria-label={`上移 ${src.name}`}
+                      onClick={() => {
+                        if (!canMoveUp) return
+                        const next = [...searchSources]
+                        ;[next[idx - 1], next[idx]] = [next[idx], next[idx - 1]]
+                        onUpdateSearchSources(next)
+                      }}
+                    >
+                      <ArrowUp size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      disabled={!canMoveDown}
+                      title="下移"
+                      aria-label={`下移 ${src.name}`}
+                      onClick={() => {
+                        if (!canMoveDown) return
+                        const next = [...searchSources]
+                        ;[next[idx + 1], next[idx]] = [next[idx], next[idx + 1]]
+                        onUpdateSearchSources(next)
+                      }}
+                    >
+                      <ArrowDown size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="编辑"
+                      aria-label={`编辑 ${src.name}`}
+                      onClick={() => {
+                        setSourceEditorMode(src.id)
+                        setSourceNameInput(src.name)
+                        setSourceUrlInput(src.urlTemplate)
+                        setSourceFormError(null)
+                      }}
+                    >
+                      <Pencil size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      disabled={!canDelete}
+                      title={canDelete ? '删除' : '至少保留一个搜索来源'}
+                      aria-label={`删除 ${src.name}`}
+                      onClick={() => {
+                        if (!canDelete) return
+                        const next = searchSources.filter((s) => s.id !== src.id)
+                        const nextPref =
+                          preferredSourceId === src.id ? next[0]?.id : undefined
+                        onUpdateSearchSources(next, nextPref)
+                        if (sourceEditorMode === src.id) {
+                          setSourceEditorMode('closed')
+                          setSourceFormError(null)
+                        }
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
         </div>
       </div>
 

@@ -166,6 +166,7 @@ var allowedLogCmds = map[string]bool{
 	"切歌": true, "skip": true, "投票切歌": true, "投票": true, "vote": true,
 	"暂停": true, "pause": true, "继续": true, "resume": true,
 	"撤回": true, "retract": true, "undo": true, "大屏": true, "screen": true,
+	"收藏": true, "喜欢": true, "fav": true, "like": true,
 	"控制卡": true, "表单搜索": true, "ignore": true,
 	"(rate-limited)": true, "(unsupported)": true, "(url)": true, "(unknown)": true,
 }
@@ -402,6 +403,8 @@ func (b *Bot) OnMessage(ctx context.Context, m GroupMessage) {
 			b.cmdPauseResume(ctx, m, bound.RoomID, "resume")
 		case "撤回", "retract", "undo":
 			b.cmdRetract(ctx, m, bound.RoomID)
+		case "收藏", "喜欢", "fav", "like":
+			b.cmdFavorite(ctx, m, bound.RoomID)
 		case "大屏", "screen":
 			b.cmdScreen(ctx, m, bound.RoomID)
 		case "dj":
@@ -478,7 +481,7 @@ MusicGo 点歌机器人 · 指令：
 点歌 <歌曲链接 或 关键词>
 选 <序号>（关键词搜索后 5 分钟内有效）| 队列 | 正在播放 | 切歌 | 投票切歌
 暂停 | 继续（仅房主/管理员）
-撤回（撤回自己最近一条待播）| 大屏 | 帮助
+撤回（撤回自己最近一条待播）| 收藏（收藏当前播放到个人收藏）| 大屏 | 帮助
 DJ <名字/@/u_id> [2小时]（房主/管理员指定 DJ，有人值班时是交接）| DJ 加 <名字>（同时值班）| DJ 下台 | DJ（查看当前 DJ）
 踢 <名字/@/u_id>（仅房主，移出房间并撤下其待播）
 卡片按钮：切歌投票 / 暂停继续 / 打开大屏（群内发你个人链接，仅你可见）`
@@ -503,6 +506,7 @@ const botHelpTextBase = `OK help | MusicGo 机器人纯文本指令（全部需 
 · 投票切歌 ：查询投票（注：机器人投票不计入门槛）
 · 暂停 / 继续 ：暂停或恢复播放（需管理员权限）
 · 撤回 ：撤回自己最近一条待播歌曲
+· 收藏 ：收藏当前正在播放的歌曲
 · 帮助 ：输出本纯文本指令清单
 · 限制：机器人最多待播 2 首；不能绑定/解绑房间，不支持大屏令牌
 · 错误格式：ERR <错误码> | <原因> | 下一步：<建议操作>`
@@ -1699,6 +1703,46 @@ func (b *Bot) cmdRetract(ctx context.Context, m GroupMessage, roomID string) {
 	_ = title
 	b.notifyMutating(ctx, m, roomID, events)
 	b.logCmd(m, "撤回", "ok")
+}
+
+func (b *Bot) cmdFavorite(ctx context.Context, m GroupMessage, roomID string) {
+	human := isHuman(m.SenderType)
+	user := b.resolveMember(ctx, m.ChatID, roomID, m.OpenID, human, true)
+	if user == nil {
+		return
+	}
+	added, title, errCode := b.favoriteRoomEntry(ctx, roomID, "", user)
+	if errCode != "" {
+		var msg, code string
+		switch errCode {
+		case "idle":
+			msg, code = "当前没有正在播放的歌曲。", "invalid_request"
+		case "blocked":
+			msg, code = filter.BlockedMessage, filter.CodeContentBlocked
+		case "limit":
+			msg, code = "你的收藏曲目已达上限。", "playlist_limit_exceeded"
+		default:
+			msg, code = "收藏失败，请稍后再试。", "internal"
+		}
+		if human {
+			b.reply(ctx, m.ChatID, msg)
+		} else {
+			b.replyBot(ctx, m, botERR(code, strings.TrimSuffix(msg, "。"), "稍后再试或检查当前播放状态"))
+		}
+		b.logCmd(m, "收藏", code)
+		return
+	}
+	safeTitle := ptTruncate(b.safeExternal(ctx, title), 40)
+	if human {
+		if added {
+			b.reply(ctx, m.ChatID, "已收藏《"+safeTitle+"》到你的喜欢。")
+		} else {
+			b.reply(ctx, m.ChatID, "《"+safeTitle+"》已在你的收藏中。")
+		}
+	} else {
+		b.replyBot(ctx, m, botOK("favorite", "title="+safeTitle, fmt.Sprintf("added=%v", added)))
+	}
+	b.logCmd(m, "收藏", "ok")
 }
 
 func (b *Bot) currentEntryID(roomID string) string {

@@ -286,6 +286,16 @@ func TestLarkCommands(t *testing.T) {
 			t.Fatalf("房主继续应由通知回复: %q", last)
 		}
 	})
+	t.Run("收藏", func(t *testing.T) {
+		e.bot.OnMessage(context.Background(), GroupMessage{SenderType: "user", EventID: "c9b", ChatID: chatID, OpenID: "ou_member_m", Text: "收藏"})
+		if last := e.client.lastText(chatID); !strings.Contains(last, "已收藏") {
+			t.Fatalf("收藏应回复成功: %q", last)
+		}
+		e.bot.OnMessage(context.Background(), GroupMessage{SenderType: "user", EventID: "c9c", ChatID: chatID, OpenID: "ou_member_m", Text: "收藏"})
+		if last := e.client.lastText(chatID); !strings.Contains(last, "已在你的收藏中") {
+			t.Fatalf("重复收藏应提示已在收藏中: %q", last)
+		}
+	})
 	t.Run("帮助", func(t *testing.T) {
 		e.bot.OnMessage(context.Background(), GroupMessage{SenderType: "user", EventID: "c10", ChatID: chatID, OpenID: "ou_member_m", Text: "帮助"})
 		if last := e.client.lastText(chatID); !strings.Contains(last, "MusicGo") {

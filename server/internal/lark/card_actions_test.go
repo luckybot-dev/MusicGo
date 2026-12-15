@@ -10,6 +10,7 @@ import (
 
 	"github.com/luckybot-dev/MusicGo/server/internal/domain"
 	"github.com/luckybot-dev/MusicGo/server/internal/server"
+	"github.com/luckybot-dev/MusicGo/server/internal/store"
 )
 
 // ===== 接线测试：真人空 @、控制卡回调、表单点歌、撤回/刷新 =====
@@ -279,3 +280,48 @@ func TestControlCardActionLogging(t *testing.T) {
 type testWriter2 struct{ w *strings.Builder }
 
 func (w *testWriter2) Write(p []byte) (int, error) { return w.w.Write(p) }
+
+func TestControlCardFavoriteCurrent(t *testing.T) {
+	e := newFastNotifyEnv(t)
+	chatID := "oc-fav"
+	e.bindChat(chatID, "ou_owner_fav")
+	roomID := roomOfChatAfterBind(t, e, chatID)
+
+	// Idle room returns warning toast without card
+	idleReply := e.bot.OnCardAction(context.Background(), ctlInput("f0", chatID, "ou_fav_user", ControlActionFavoriteCurrent, roomID, nil))
+	if idleReply.Toast.Type != "warning" || idleReply.Card != nil {
+		t.Fatalf("expected warning toast when idle, got %+v", idleReply)
+	}
+
+	// Play a track
+	_ = e.rt.Mutate(roomID, func(r *domain.Room, _ server.Live) ([]domain.Event, error) {
+		d := 300.0
+		_, evts, err := r.Enqueue(r.Actor(e.alice.ID), domain.Track{
+			Source: "fake", SourceID: "fav1", Title: "青花瓷 (Official MV)", Artist: "周杰伦", DurationSec: &d,
+		}, "", time.Now())
+		return evts, err
+	})
+	entryID := currentEntryOf(e, roomID)
+
+	// First click adds to personal favorites with private success toast (no shared card returned)
+	r1 := e.bot.OnCardAction(context.Background(), ctlInput("f1", chatID, "ou_fav_user", ControlActionFavoriteCurrent, roomID, map[string]any{"entry_id": entryID}))
+	if r1.Toast.Type != "success" || !strings.Contains(r1.Toast.Content, "已收藏") || r1.Card != nil {
+		t.Fatalf("expected private success toast, got %+v", r1)
+	}
+
+	// Verify persisted in user's favorites
+	u, err := e.st.UserByIdentity(context.Background(), "feishu", "ou_fav_user")
+	if err != nil || u == nil {
+		t.Fatalf("expected user created, err=%v", err)
+	}
+	keys, err := e.st.CheckFavoritedTracks(context.Background(), u.ID, []store.TrackRef{{Source: "fake", SourceID: "fav1"}})
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("expected track in favorites, keys=%v err=%v", keys, err)
+	}
+
+	// Second click is idempotent info toast
+	r2 := e.bot.OnCardAction(context.Background(), ctlInput("f2", chatID, "ou_fav_user", ControlActionFavoriteCurrent, roomID, map[string]any{"entry_id": entryID}))
+	if r2.Toast.Type != "info" || !strings.Contains(r2.Toast.Content, "已在你的收藏中") || r2.Card != nil {
+		t.Fatalf("expected private info toast on duplicate, got %+v", r2)
+	}
+}

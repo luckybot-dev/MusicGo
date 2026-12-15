@@ -1,9 +1,14 @@
 import type {
   ApiErrorResponse,
+  ExportFormat,
   HistoryItem,
+  HistorySessionsResponse,
   MeResponse,
   OrderMode,
   PlaybackState,
+  PlaylistDetailResponse,
+  PlaylistItem,
+  PlaylistSummary,
   QueueEntry,
   RoomRole,
   RoomSettings,
@@ -91,7 +96,7 @@ export class MusicGoApiClient {
   private async request<T>(
     path: string,
     options: {
-      method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
+      method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
       body?: unknown
       idempotent?: boolean
       signal?: AbortSignal
@@ -135,6 +140,38 @@ export class MusicGoApiClient {
     }
 
     return data as T
+  }
+
+  private async requestText(
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<{ text: string; filename: string | null }> {
+    const res = await fetch(path, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+      },
+      signal,
+      referrerPolicy: 'no-referrer',
+    })
+    const text = await res.text()
+    if (!res.ok) {
+      let data: Partial<ApiErrorResponse> | null = null
+      try {
+        data = JSON.parse(text) as Partial<ApiErrorResponse>
+      } catch {
+        data = null
+      }
+      throw new MusicGoApiError(
+        res.status,
+        data?.error?.code ?? 'internal',
+        data?.error?.message ?? `HTTP ${res.status}`,
+        data?.error?.details,
+      )
+    }
+    const disp = res.headers.get('Content-Disposition') ?? ''
+    const match = disp.match(/filename="([^"]+)"/)
+    return { text, filename: match?.[1] ?? null }
   }
 
   getTime(signal?: AbortSignal): Promise<ServerTimeResponse> {
@@ -411,6 +448,206 @@ export class MusicGoApiClient {
       method: 'PATCH',
       body: patch,
     })
+  }
+
+  enqueueBatch(
+    roomId: string,
+    ops: Array<{ op: 'add'; source: string; source_id: string; set?: string }>,
+    options?: { ifQueueVersion?: string; dryRun?: boolean },
+  ): Promise<{
+    applied: boolean
+    queue: QueueEntry[]
+    queue_version?: string
+    results: Array<{ index: number; op: string; ok: boolean; entry?: QueueEntry }>
+  }> {
+    return this.request(`/v1/rooms/${encodeURIComponent(roomId)}/queue/batch`, {
+      method: 'POST',
+      idempotent: true,
+      body: {
+        ops,
+        if_queue_version: options?.ifQueueVersion,
+        dry_run: options?.dryRun,
+      },
+    })
+  }
+
+  async listPlaylists(signal?: AbortSignal): Promise<PlaylistSummary[]> {
+    const res = await this.request<{ playlists?: PlaylistSummary[] }>('/v1/me/playlists', { signal })
+    return res.playlists ?? []
+  }
+
+  createPlaylist(input: {
+    name: string
+    description?: string
+    items?: Array<{
+      track?: Track
+      room_id?: string
+      entry_id?: string
+      room_name?: string
+      requested_by_name?: string
+    }>
+    from_room_history?: { room_id: string; entry_ids: string[] }
+  }): Promise<{ playlist: PlaylistSummary; added: number; skipped: number }> {
+    return this.request('/v1/me/playlists', {
+      method: 'POST',
+      body: input,
+    })
+  }
+
+  getPlaylist(
+    playlistId: string,
+    options?: { q?: string; limit?: number; cursor?: string; signal?: AbortSignal },
+  ): Promise<PlaylistDetailResponse> {
+    const params = new URLSearchParams()
+    if (options?.q) params.set('q', options.q)
+    if (options?.limit) params.set('limit', String(options.limit))
+    if (options?.cursor) params.set('cursor', options.cursor)
+    const qs = params.toString()
+    return this.request(
+      `/v1/me/playlists/${encodeURIComponent(playlistId)}${qs ? `?${qs}` : ''}`,
+      { signal: options?.signal },
+    )
+  }
+
+  updatePlaylist(
+    playlistId: string,
+    patch: { name?: string; description?: string },
+  ): Promise<{ playlist: PlaylistSummary }> {
+    return this.request(`/v1/me/playlists/${encodeURIComponent(playlistId)}`, {
+      method: 'PATCH',
+      body: patch,
+    })
+  }
+
+  deletePlaylist(playlistId: string): Promise<{ deleted: boolean }> {
+    return this.request(`/v1/me/playlists/${encodeURIComponent(playlistId)}`, {
+      method: 'DELETE',
+    })
+  }
+
+  addPlaylistItems(
+    playlistId: string,
+    input: {
+      items?: Array<{
+        track?: Track
+        room_id?: string
+        entry_id?: string
+        room_name?: string
+        requested_by_name?: string
+      }>
+      from_room_history?: { room_id: string; entry_ids: string[] }
+    },
+  ): Promise<{ added: number; skipped: number; items: PlaylistItem[] }> {
+    return this.request(`/v1/me/playlists/${encodeURIComponent(playlistId)}/items`, {
+      method: 'POST',
+      body: input,
+    })
+  }
+
+  removePlaylistItem(playlistId: string, itemId: string): Promise<{ removed: boolean }> {
+    return this.request(
+      `/v1/me/playlists/${encodeURIComponent(playlistId)}/items/${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' },
+    )
+  }
+
+  getFavorites(options?: {
+    q?: string
+    limit?: number
+    cursor?: string
+    signal?: AbortSignal
+  }): Promise<PlaylistDetailResponse> {
+    const params = new URLSearchParams()
+    if (options?.q) params.set('q', options.q)
+    if (options?.limit) params.set('limit', String(options.limit))
+    if (options?.cursor) params.set('cursor', options.cursor)
+    const qs = params.toString()
+    return this.request(`/v1/me/favorites${qs ? `?${qs}` : ''}`, { signal: options?.signal })
+  }
+
+  favoriteRoomEntry(roomId: string, entryId: string): Promise<{ added: boolean; item: PlaylistItem }> {
+    return this.request('/v1/me/favorites', {
+      method: 'PUT',
+      body: { room_id: roomId, entry_id: entryId },
+    })
+  }
+
+  favoriteTrack(
+    track: Track,
+    context?: { room_id?: string; room_name?: string; requested_by_name?: string },
+  ): Promise<{ added: boolean; item: PlaylistItem }> {
+    return this.request('/v1/me/favorites', {
+      method: 'PUT',
+      body: {
+        track,
+        room_id: context?.room_id,
+        room_name: context?.room_name,
+        requested_by_name: context?.requested_by_name,
+      },
+    })
+  }
+
+  unfavoriteTrack(source: string, sourceId: string): Promise<{ removed: boolean }> {
+    const params = new URLSearchParams({ source, source_id: sourceId })
+    return this.request(`/v1/me/favorites?${params.toString()}`, {
+      method: 'DELETE',
+    })
+  }
+
+  async checkFavorites(
+    tracks: Array<{ source: string; source_id: string }>,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    if (tracks.length === 0) return []
+    const res = await this.request<{ favorited?: string[] }>('/v1/me/favorites/check', {
+      method: 'POST',
+      body: { tracks: tracks.slice(0, 200) },
+      signal,
+    })
+    return res.favorited ?? []
+  }
+
+  getHistorySessions(
+    roomId: string,
+    options?: { gapMinutes?: number; limitSessions?: number; before?: string; signal?: AbortSignal },
+  ): Promise<HistorySessionsResponse> {
+    const params = new URLSearchParams()
+    if (options?.gapMinutes) params.set('gap_minutes', String(options.gapMinutes))
+    if (options?.limitSessions) params.set('limit_sessions', String(options.limitSessions))
+    if (options?.before) params.set('before', options.before)
+    const qs = params.toString()
+    return this.request(
+      `/v1/rooms/${encodeURIComponent(roomId)}/history/sessions${qs ? `?${qs}` : ''}`,
+      { signal: options?.signal },
+    )
+  }
+
+  exportPlaylist(
+    playlistId: string,
+    format: ExportFormat,
+    clean = true,
+  ): Promise<{ text: string; filename: string | null }> {
+    const params = new URLSearchParams({ format, clean: clean ? '1' : '0' })
+    return this.requestText(
+      `/v1/me/playlists/${encodeURIComponent(playlistId)}/export?${params.toString()}`,
+    )
+  }
+
+  exportRoomHistory(
+    roomId: string,
+    format: ExportFormat,
+    options?: { entryIds?: string[]; clean?: boolean },
+  ): Promise<{ text: string; filename: string | null }> {
+    const params = new URLSearchParams({
+      format,
+      clean: options?.clean === false ? '0' : '1',
+    })
+    if (options?.entryIds && options.entryIds.length > 0) {
+      params.set('entry_ids', options.entryIds.join(','))
+    }
+    return this.requestText(
+      `/v1/rooms/${encodeURIComponent(roomId)}/history/export?${params.toString()}`,
+    )
   }
 }
 

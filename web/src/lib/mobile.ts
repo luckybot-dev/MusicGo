@@ -1,6 +1,6 @@
 export type LayoutMode = 'desktop' | 'tablet-portrait' | 'phone-landscape' | 'phone-portrait'
 
-export type MobileTabId = 'now' | 'lyrics' | 'queue' | 'request' | 'room'
+export type MobileTabId = 'now' | 'lyrics' | 'queue' | 'request' | 'library' | 'room'
 
 /**
  * Classifies viewport dimensions into one of four layout modes.

@@ -28,6 +28,7 @@
 | `already_member` | 200 | 加入房间时已是成员（幂等成功） |
 | `invite_invalid` | 403 | 邀请码错误 |
 | `queue_limit_exceeded` | 422 | 该用户 pending 歌曲数达到上限，`details.limit` |
+| `playlist_limit_exceeded` | 422 | 个人自建歌单数量或单歌单曲目数达到上限 |
 | `not_embeddable` | 422 | 音源声明该曲目不可内嵌播放，已拒绝 |
 | `content_blocked` | 422 | 内容被服务端拦截，固定提示“这个内容不能在这里点，换一首吧。”（不回显输入、标题与命中词） |
 | `unsupported_url` | 422 | 没有音源能识别该链接，`details.url` |
@@ -57,6 +58,22 @@
 - `GET /v1/me` → `{ "id", "kind", "name", "identities": [{"provider","external_id"}] }`
 - `POST /v1/me/identities` `{ "provider": "feishu", "external_id": "ou_..." }`
 - `DELETE /v1/me/identities/{provider}/{external_id}`
+
+### 个人收藏与歌单
+
+收藏与歌单归属于个人账号（`user_id`），跨房间生效；每条曲目保留快照、`clean_query`（清洗后的外部搜索词）与发现上下文（`room_id`、`room_name`、`requested_by_name`）。
+
+- `GET /v1/me/favorites?q=&limit=50&cursor=` → `{ "playlist", "items", "next_cursor" }`
+- `PUT /v1/me/favorites` `{ "room_id", "entry_id" }` 或 `{ "track": {...}, "room_id"?, "room_name"?, "requested_by_name"? }` → 幂等收藏，返回 `{ "added": bool, "item" }`
+- `DELETE /v1/me/favorites?source=&source_id=`（也支持 `DELETE /v1/me/favorites/{source}/{source_id}`）→ 幂等取消收藏 `{ "removed": bool }`
+- `POST /v1/me/favorites/check` `{ "tracks": [{"source","source_id"}] }`（最多 200）→ `{ "favorited": ["source:source_id", ...] }`
+- `GET /v1/me/favorites/export?format=csv|txt|json&clean=1` → 导出默认收藏
+- `GET /v1/me/playlists` → 列出个人歌单（首位固定为默认收藏 `kind="favorites"`）
+- `POST /v1/me/playlists` `{ "name", "description"?, "items"?, "from_room_history"?: { "room_id", "entry_ids": [...] } }` → 201 `{ "playlist", "added", "skipped" }`
+- `GET /v1/me/playlists/{playlist_id}?q=&limit=100&cursor=` → 支持 `"favorites"` 别名；非拥有者返回 404
+- `PATCH /v1/me/playlists/{playlist_id}` / `DELETE /v1/me/playlists/{playlist_id}` → 修改/删除自定义歌单（默认收藏不可改删，返回 400）
+- `POST /v1/me/playlists/{playlist_id}/items` / `DELETE /v1/me/playlists/{playlist_id}/items/{item_id}` → 批量添加/移除歌单曲目
+- `GET /v1/me/playlists/{playlist_id}/export?format=csv|txt|json&clean=1` → 导出歌单
 
 第一个用户和令牌用管理命令创建：`musicgo admin create-user --kind human --name <n>`（打印令牌）。令牌吊销：`musicgo admin revoke-token --token <t>`。
 
@@ -162,7 +179,9 @@
 - `POST /v1/rooms/{room_id}/queue/batch`（Idempotency-Key，`dry_run` 时不需要）批量编辑，见下文。
 - `DELETE /v1/rooms/{room_id}/queue/{entry_id}` → 撤回；对正在播放的条目撤回返回 `stale_entry`（请用切歌）。
 - `POST /v1/rooms/{room_id}/queue/{entry_id}/move` `{ "position": 0 }`（owner/admin；position 是 pending 队列的新下标）
-- `GET /v1/rooms/{room_id}/history` → 仅成员可访问（非成员 403）。`{ "items": [ { "entry_id", "track", "requested_by", "on_behalf_of", "started_at", "ended_at" } ] }`（最近 100 条，新的在前；`on_behalf_of` 存在时展示“代点”，不带来任何权限）
+- `GET /v1/rooms/{room_id}/history` → 仅成员可访问（非成员 403）。`{ "items": [ { "entry_id", "track", "requested_by", "on_behalf_of", "set_id?", "started_at", "ended_at" } ] }`（最近 100 条，新的在前；`on_behalf_of` 存在时展示“代点”，不带来任何权限）
+- `GET /v1/rooms/{room_id}/history/sessions?gap_minutes=60&limit_sessions=20&before=` → 仅成员可访问。从完整播放历史按静默间隔（默认 60 分钟，允许 15~720）分组返回听歌场次（最新场次在前，场次内按播放时间升序），包含 `ongoing` 标记、`dj_sets` 与清洗后的 `clean_query`。
+- `GET /v1/rooms/{room_id}/history/export?format=csv|txt|json&clean=1&entry_ids=...` → 仅成员可访问。导出指定 `entry_ids`（逗号分隔，最多 500）、`from`/`to`（RFC3339）或最近 200 条历史；CSV 含 UTF-8 BOM 并防公式注入。
 - `GET /v1/rooms/{room_id}/playback` → `playback` 对象（见快照）。仅成员可访问（非成员 403）
 - `POST /v1/rooms/{room_id}/playback/skip`（Idempotency-Key）`{ "entry_id": "e_..." }` → 直接切歌。没有下一首时进入 `idle`。
 - `POST /v1/rooms/{room_id}/playback/vote-skip` `{ "entry_id": "e_..." }` → 记一票。响应 `{ "counted": true, "count": 2, "threshold": 3, "skipped": false }`。agent 票被接受但不计（`counted: false`）；达到门槛自动切歌并返回 `skipped: true`。票在条目切换时清零。

@@ -86,8 +86,8 @@ func TestBuildControlCardPlaying(t *testing.T) {
 	}
 
 	elements := controlBodyElements(t, card)
-	if len(elements) != 9 {
-		t.Fatalf("playing without search should have 9 body elements, got %d", len(elements))
+	if len(elements) != 10 {
+		t.Fatalf("playing without search should have 10 body elements, got %d", len(elements))
 	}
 	main := elements[0].(map[string]any)
 	columns := main["columns"].([]any)
@@ -142,11 +142,15 @@ func TestBuildControlCardPlaying(t *testing.T) {
 	if upper["flex_mode"] != "trisect" || len(upper["columns"].([]any)) != 3 {
 		t.Fatalf("unexpected upper button row: %v", upper)
 	}
-	lower := controlFindRow(t, elements, "btn_retract_mine")
-	if lower["flex_mode"] != "trisect" || len(lower["columns"].([]any)) != 3 {
+	secondary := controlFindRow(t, elements, "btn_favorite_current")
+	if secondary["flex_mode"] != "bisect" || len(secondary["columns"].([]any)) != 2 {
+		t.Fatalf("unexpected secondary button row: %v", secondary)
+	}
+	lower := controlFindRow(t, elements, "btn_refresh")
+	if lower["flex_mode"] != "bisect" || len(lower["columns"].([]any)) != 2 {
 		t.Fatalf("unexpected lower button row: %v", lower)
 	}
-	footer := elements[8].(map[string]any)
+	footer := elements[9].(map[string]any)
 	if footer["text_size"] != "notation" || !strings.Contains(footer["content"].(string), "更新于 20:15:30 · 所有人共用此卡，操作按本人权限校验") {
 		t.Fatalf("unexpected footer: %v", footer)
 	}
@@ -202,7 +206,7 @@ func TestBuildControlCardPausedAndIdle(t *testing.T) {
 	if lower["flex_mode"] != "bisect" || len(lower["columns"].([]any)) != 2 {
 		t.Fatalf("idle lower row should be bisect with two buttons: %v", lower)
 	}
-	for _, absent := range []string{"btn_skip", "btn_vote_skip", "btn_toggle_pause", "btn_retract_mine"} {
+	for _, absent := range []string{"btn_skip", "btn_vote_skip", "btn_toggle_pause", "btn_favorite_current", "btn_retract_mine"} {
 		if controlFindElementRecursive(idleElements, absent) != nil {
 			t.Fatalf("idle card must not contain %s", absent)
 		}
@@ -253,6 +257,9 @@ func TestBuildControlCardCallbackValues(t *testing.T) {
 		},
 		"btn_toggle_pause": {
 			"action": ControlActionPause, "room_id": "r_demo", "entry_id": "e_cur",
+		},
+		"btn_favorite_current": {
+			"action": ControlActionFavoriteCurrent, "room_id": "r_demo", "entry_id": "e_cur",
 		},
 		"btn_retract_mine": {
 			"action": ControlActionRetractMine, "room_id": "r_demo",
