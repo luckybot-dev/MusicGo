@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -116,4 +117,40 @@ func TestPanicIsContained(t *testing.T) {
 	if _, err := connect(t, ts.URL, "token-a").ListTools(context.Background(), nil); err != nil {
 		t.Fatalf("崩溃后应照常服务: %v", err)
 	}
+}
+
+// 每个请求都新建 server，用完不能留下东西：工具的 schema 曾按请求重新生成，
+// 又被全局缓存永久留住，每个请求漏约 320 KiB。
+func TestRequestsDoNotAccumulateMemory(t *testing.T) {
+	h := Handler(fakeAPI(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	send := func(n int) {
+		t.Helper()
+		for range n {
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+			req.Header.Set("Authorization", "Bearer token-a")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("HTTP %d: %s", rec.Code, rec.Body)
+			}
+		}
+	}
+	live := func() int64 {
+		runtime.GC()
+		runtime.GC() // 第二次清掉 sync.Pool 里剩下的
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+
+	const requests, limit = 200, 10 << 10
+	send(20) // 预热：只生成一次的缓存不算
+	before := live()
+	send(requests)
+	if per := (live() - before) / requests; per > limit {
+		t.Fatalf("每个请求留下 %d 字节，上限 %d", per, limit)
+	}
+	runtime.KeepAlive(h)
 }
